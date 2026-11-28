@@ -1,5 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {createDemoAutoBrain} from './demo-auto-brain.mjs';
+import {HybridScheduler} from './hybrid-scheduler.mjs';
+import {DECISION_POLICY_VERSION} from './research-brain.mjs';
+import {LW_POLICY} from './lw-momentum20.mjs';
 import {connectResearchJournal} from './research-journal-pg.mjs';
 const url=process.env.NABD_TEST_RESEARCH_DATABASE_URL;
 test('isolated Postgres actually migrates, persists and rejects revised forecast', {skip:!url},async()=>{
@@ -293,5 +297,34 @@ test('LW candidates persist and deduplicate for both directions independently of
  assert.equal((await c.journal.lwObserve(q)).inserted,true);assert.equal((await c.journal.lwObserve(q)).inserted,false);
  }
  const r=await c.journal.lwReport();assert.equal(r.executionPermission,false);assert.equal(r.candidates.filter(x=>x.status==='OBSERVED_CANDIDATE').length,2);
+ }finally{await c.close();}
+});
+
+test('current AI policy persists authenticated-shape decisions for both markets before invoking the Demo gate',{skip:!url},async()=>{
+ const now=1960020000;
+ const c=await connectResearchJournal({url,clock:()=>now});assert.equal(c.status,'CONNECTED');
+ const bars=(duration,count)=>{const end=Math.floor((now-10)/duration)*duration-duration;return Array.from({length:count},(_,i)=>({time:end-(count-i-1)*duration,open:100,high:101,low:99,close:100.4}));};
+ const snapshot=symbol=>({environment:'EXPERIMENTAL_NABD_AGENTIC',accountType:'DEMO',executionEnabled:false,symbol,brokerServer:'Independent-JustMarkets-Demo',timestamp:now-1,bid:100,ask:100.2,tickSize:.01,tickValue:1,contractSize:1,candlesM5:bars(300,220),candlesM15:bars(900,64),candlesH1:bars(3600,48),candlesH4:bars(14400,32)});
+ const plan={stance:'BUY_WATCH',confidence:.85,thesis:'closed evidence',counterThesis:'risk of reversal',evidence:['test'],invalidation:'prior low',riskNotes:'test only',timeHorizonMinutes:30};
+ const brain={analyze:async()=>({status:'RESEARCH_ANALYSIS_ONLY',plan})};
+ const seen=[];
+ const run=()=>createDemoAutoBrain({brains:{XAUUSD:brain,BTCUSD:brain},scheduler:new HybridScheduler(),clock:()=>now,enabled:true,journalProvider:()=>c.journal,onPlan:p=>seen.push(p)});
+ try{
+  const ai=run();
+  for(const symbol of ['XAUUSD','BTCUSD'])assert.equal(ai.onSnapshot(snapshot(symbol)).scheduled,true);
+  await ai.flush();assert.equal(ai.report().persistenceFailures,0);assert.equal(seen.length,2);
+  for(const symbol of ['XAUUSD','BTCUSD']){
+   const bar=snapshot(symbol).candlesM5.at(-1).time;
+   const rows=await c.journal.viewDecisions(symbol+'-'+bar);
+   const row=rows.find(x=>x.symbol===symbol&&Number(x.bar)===bar);
+   assert.ok(row);assert.equal(row.plan_summary.decisionPolicyVersion,DECISION_POLICY_VERSION);
+   assert.equal(row.plan_summary.researchEvidence.lwPolicy,LW_POLICY);
+   assert.equal(row.plan_summary.researchEvidence.lwStatus,symbol==='XAUUSD'?'WAITING_VERIFIED_BROKER_D1':'GOLD_RESEARCH_ONLY');
+  }
+  const again=run();for(const symbol of ['XAUUSD','BTCUSD'])again.onSnapshot(snapshot(symbol));await again.flush();
+  assert.equal(seen.length,2,'duplicate decisions must not reach gate');
+  const bad={symbol:'XAUUSD',closedBarAt:now-600,analyzedAt:now,trigger:'M5_CLOSED',status:'RESEARCH_ANALYSIS_ONLY',stance:'WAIT',confidence:.6};
+  await assert.rejects(c.journal.saveAnalysis({...bad,decisionPolicyVersion:'UNKNOWN_POLICY'}),/INVALID_DECISION_POLICY_VERSION/);
+  await assert.rejects(c.journal.saveAnalysis({...bad,researchEvidence:{version:'FUSION_STYLE_EVIDENCE_V5',regime:'CONFLICT',candidate:'WAIT',lwPolicy:LW_POLICY,lwStatus:'unsafe',lwCandidate:null}}),/INVALID_LW_RESEARCH_METADATA/);
  }finally{await c.close();}
 });
