@@ -1,6 +1,7 @@
 // Disabled-by-default isolated Postgres journal adapter.
 import {readFile} from 'node:fs/promises';
-import {createLWStore} from './lw-momentum20.mjs';
+import {createLWStore,LW_POLICY} from './lw-momentum20.mjs';
+import {DECISION_POLICY_VERSION} from './research-brain.mjs';
 import {createGoldH4Store} from './gold-h4-research.mjs';
 import {createPortfolioStore} from './paper-portfolio.mjs';
 import {createProfitabilityStore} from './ai-profitability.mjs';
@@ -87,7 +88,7 @@ export function createResearchJournal({query,clock}={}){
    timeHorizonMinutes:Number.isSafeInteger(plan.timeHorizonMinutes)?plan.timeHorizonMinutes:null
   }:{};
   if(decisionPolicyVersion!==null){
-   if(decisionPolicyVersion!=='V6_EVIDENCE_BALANCED')throw Error('INVALID_DECISION_POLICY_VERSION');
+   if(!['V6_EVIDENCE_BALANCED','V7_SESSION_STRUCTURE',DECISION_POLICY_VERSION].includes(decisionPolicyVersion))throw Error('INVALID_DECISION_POLICY_VERSION');
    summary.decisionPolicyVersion=decisionPolicyVersion;
   }
   if(critic){
@@ -103,6 +104,15 @@ export function createResearchJournal({query,clock}={}){
     !['WAIT','BREAKOUT_RETEST','TREND_PULLBACK_RESEARCH','RANGE_REJECTION_RESEARCH'].includes(candidate))
     throw Error('INVALID_RESEARCH_EVIDENCE_METADATA');
    summary.researchEvidence={version,regime,candidate};
+   const {lwPolicy,lwStatus,lwCandidate}=researchEvidence;
+   if(lwPolicy!==undefined||lwStatus!==undefined||lwCandidate!==undefined){
+    const statuses=['GOLD_RESEARCH_ONLY','WAITING_VERIFIED_BROKER_D1','WAITING_CLOSED_M5','WAITING_CONTIGUOUS_SESSION_M5','D1_M5_OPEN_MISMATCH','INVALID_PREVIOUS_RANGE','INVALID_PROJECTED_LEVELS','NO_ALIGNED_CROSS','OBSERVED_CANDIDATE','CANDIDATE_QUOTE_BLOCKED'];
+    const hasCandidate=['OBSERVED_CANDIDATE','CANDIDATE_QUOTE_BLOCKED'].includes(lwStatus);
+    if(lwPolicy!==LW_POLICY||!statuses.includes(lwStatus)||(hasCandidate?!['BUY','SELL'].includes(lwCandidate):lwCandidate!==null)||
+       (symbol==='BTCUSD'&&lwStatus!=='GOLD_RESEARCH_ONLY')||(symbol==='XAUUSD'&&lwStatus==='GOLD_RESEARCH_ONLY'))
+     throw Error('INVALID_LW_RESEARCH_METADATA');
+    Object.assign(summary.researchEvidence,{lwPolicy,lwStatus,lwCandidate});
+   }
   }
   const r=await query(
    'INSERT INTO agentic_research.shadow_analysis_decisions (symbol,closed_bar_at,analyzed_at,trigger,analysis_status,stance,confidence,reason_codes,plan_summary) VALUES ($1,to_timestamp($2),to_timestamp($3),$4,$5,$6,$7,$8,$9::jsonb) ON CONFLICT DO NOTHING RETURNING symbol',
