@@ -15,7 +15,8 @@ export function createDemoAutoBrain({
  enabled=false,spreadLimits={XAUUSD:2.5,BTCUSD:80},journalProvider=()=>null,onAudit=()=>{},onPlan=()=>{},onComparison=()=>{}
 }={}){
  if(!scheduler||typeof scheduler.consider!=='function')throw Error('SCHEDULER_REQUIRED');
- let scheduled=0,completed=0,blocked=0,persistenceFailures=0;
+ let scheduled=0,completed=0,blocked=0,persistenceFailures=0,persistedDecisions=0;
+ const lastPersistedBySymbol={};
  const active=new Set(),tasks=new Set(),lastBySymbol={},scheduleDiagnostics={};
  const record=(symbol,stage,details={})=>{
   lastBySymbol[symbol]={stage,at:utc(clock()),...details};
@@ -84,6 +85,10 @@ export function createDemoAutoBrain({
       reasonCodes:result.reasons||[],analyzedAt:clock(),plan:result.plan||null,critic,
       researchEvidence:{version:ctx.fusionEvidence.version,regime:ctx.fusionEvidence.adaptive?.regime,candidate:ctx.fusionEvidence.adaptive?.candidate,lwPolicy:ctx.fusionEvidence.larryWilliams?.version,lwStatus:ctx.fusionEvidence.larryWilliams?.status,lwCandidate:ctx.fusionEvidence.larryWilliams?.candidate||null}});
      auditable=saved?.inserted===true;
+     if(auditable&&result.status==='RESEARCH_ANALYSIS_ONLY'&&result.plan){
+      persistedDecisions++;
+      lastPersistedBySymbol[symbol]={closedBarAt:utc(trigger.closedBarTime),persistedAt:utc(clock()),stance:result.plan.stance,decisionPolicyVersion:DECISION_POLICY_VERSION};
+     }
     }catch{persistenceFailures++;record(symbol,'PERSISTENCE_FAILED',
        {reason:'ISOLATED_RESEARCH_JOURNAL_WRITE_FAILED'});}
    }
@@ -141,7 +146,7 @@ export function createDemoAutoBrain({
   return {status:!enabled?'DISABLED':completed?'SHADOW_ANALYSIS_OBSERVED':
    scheduled?'AWAITING_AI_RESULT':'AWAITING_VERIFIED_M5_TRIGGER',
    enabled,mode:'AUTHENTICATED_DEMO_SHADOW_ONLY',scheduled,completed,blocked,
-   persistenceFailures,active:[...active],lastBySymbol,scheduleDiagnostics:structuredClone(scheduleDiagnostics),
+   persistenceFailures,persistedDecisions,lastPersistedBySymbol:structuredClone(lastPersistedBySymbol),active:[...active],lastBySymbol,scheduleDiagnostics:structuredClone(scheduleDiagnostics),
    newsTradingEnabled:false,brokerOrderRoutes:false,...noOrders};
  }
  return {onSnapshot,report,flush};
