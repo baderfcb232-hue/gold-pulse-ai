@@ -129,3 +129,21 @@ test('already reserved slot is not retried or counted as new model use',async()=
  const calls=[],ai=createDemoAutoBrain({brains:{XAUUSD:fakeBrain(calls)},scheduler:new HybridScheduler({paced:true,perSymbolLimit:30}),clock:()=>now,enabled:true,journalProvider:()=>({reservePrimarySlot:async()=>({inserted:false,reason:'SLOT_ALREADY_RESERVED'})})});
  ai.onSnapshot(snapshot());await ai.flush();assert.equal(calls.length,0);assert.equal(ai.report().lastBySymbol.XAUUSD.reason,'SLOT_ALREADY_RESERVED');
 });
+
+test('observed persisted decision count only advances on unique successful durable journal write',async()=>{
+ for(const mode of ['saved','duplicate','failed','absent']){
+  const calls=[],gate=[];
+  const journal=mode==='absent'?null:{saveAnalysis:async()=>{
+   if(mode==='failed')throw Error('test storage failure');
+   return {inserted:mode==='saved'};
+  }};
+  const ai=createDemoAutoBrain({brains:{XAUUSD:fakeBrain(calls)},scheduler:new HybridScheduler(),clock:()=>now,enabled:true,journalProvider:()=>journal,onPlan:x=>gate.push(x)});
+  ai.onSnapshot(snapshot());await ai.flush();
+  const result=ai.report();
+  assert.equal(result.completed,1);
+  assert.equal(result.persistedDecisions,mode==='saved'?1:0);
+  assert.equal(result.lastPersistedBySymbol.XAUUSD?.stance,mode==='saved'?'WAIT':undefined);
+  assert.equal(gate.length,mode==='saved'?1:0);
+  assert.equal(result.persistenceFailures,mode==='failed'?1:0);
+ }
+});

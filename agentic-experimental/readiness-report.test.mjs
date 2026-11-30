@@ -56,3 +56,29 @@ test('registered but offline executor remains blocked in readiness even with act
  assert.equal(r.demoExecutorRecentlyOnline,false);
  assert.equal(r.ordersCreated,0);
 });
+
+test('one market or a stale broker quote never makes the other market ready',()=>{
+ const m={status:'SENSOR_OBSERVED',multiTimeframeVerified:true};
+ const q={quoteFresh:true,quoteAgeSeconds:1,demoAccountVerified:true};
+ const r=buildExperimentReadiness({sensor:{markets:{XAUUSD:m,BTCUSD:m}},execution:{sensorFreshness:{XAUUSD:q,BTCUSD:{...q,quoteAgeSeconds:100,quoteFresh:false}}}});
+ assert.equal(r.markets.XAUUSD.status,'READY');
+ assert.equal(r.markets.BTCUSD.status,'QUOTE_NOT_FRESH');
+ assert.equal(r.bothMarketsReady,false);
+ assert.ok(r.blockers.includes('DEMO_BROKER_SENSOR'));
+ const missing=buildExperimentReadiness({sensor:{markets:{XAUUSD:m}},execution:{sensorFreshness:{XAUUSD:q}}});
+ assert.equal(missing.markets.BTCUSD.status,'NOT_OBSERVED');
+ const both=buildExperimentReadiness({sensor:{markets:{XAUUSD:m,BTCUSD:m}},execution:{sensorFreshness:{XAUUSD:q,BTCUSD:q}}});
+ assert.equal(both.bothMarketsReady,true);
+ assert.equal(both.demoTradeAllowed,false);
+});
+test('model output, persistence, delivery, ACK and history are separate observations',()=>{
+ const r=buildExperimentReadiness({autoBrain:{completed:3,persistedDecisions:1,persistenceFailures:2,lastPersistedBySymbol:{XAUUSD:{stance:'WAIT',closedBarAt:'a',persistedAt:'b',decisionPolicyVersion:'v'}}},execution:{created:1,delivered:1,brokerAcks:1,filledAcks:1,mt5HistoryCrossCheckedFills:0}});
+ assert.equal(r.observedLifecycle.modelAnalyses,3);
+ assert.equal(r.observedLifecycle.persistedDecisions,1);
+ assert.equal(r.observedLifecycle.persistenceFailures,2);
+ assert.equal(r.observedLifecycle.eaReportedFills,1);
+ assert.equal(r.observedLifecycle.mt5HistoryCrossCheckedFills,0);
+ assert.equal(r.markets.XAUUSD.latestPersistedDecision.stance,'WAIT');
+ assert.equal(r.independentlyVerifiedBrokerFills,0);
+ assert.equal(r.demoTradeAllowed,false);
+});

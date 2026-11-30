@@ -1,6 +1,23 @@
 // Aggregated experimental readiness. A connected model is not a trained trading analyst.
 export function buildExperimentReadiness({bls={},fred={},brain={},autoBrain={},demo={},execution={},journal={},smoke={},
- fxStreetAuthorized=false,officialReleaseVerified=false}={}){
+ fxStreetAuthorized=false,officialReleaseVerified=false,sensor={}}={}){
+ const count=v=>Number.isSafeInteger(v)&&v>=0?v:0;
+ // A received heartbeat, fresh broker quote and verified context are distinct.
+ // Report each market independently; market-hours availability is not inferred.
+ const markets=Object.fromEntries(['XAUUSD','BTCUSD'].map(symbol=>{
+  const m=sensor.markets?.[symbol],q=execution.sensorFreshness?.[symbol];
+  const age=q?.quoteAgeSeconds;
+  const status=!m?'NOT_OBSERVED':m.status!=='SENSOR_OBSERVED'?'STALE_SENSOR':
+   q?.quoteFresh!==true||!Number.isFinite(age)||age<0||age>6?'QUOTE_NOT_FRESH':
+   q?.demoAccountVerified!==true?'DEMO_ACCOUNT_UNVERIFIED':
+   m.multiTimeframeVerified!==true?'MULTITIMEFRAME_UNVERIFIED':'READY';
+  const persisted=autoBrain.lastPersistedBySymbol?.[symbol];
+  return [symbol,{status,quoteAgeSeconds:Number.isFinite(age)?age:null,
+   latestAnalysisStage:autoBrain.lastBySymbol?.[symbol]?.stage??null,
+   latestPersistedDecision:persisted?{closedBarAt:persisted.closedBarAt,persistedAt:persisted.persistedAt,stance:persisted.stance,decisionPolicyVersion:persisted.decisionPolicyVersion}:null,
+   latestIntentState:execution.lastBySymbol?.[symbol]?.state??null}];
+ }));
+ const bothMarketsReady=Object.values(markets).every(m=>m.status==='READY');
  const steps=[
   {id:'HISTORICAL_ECONOMIC_DATA',status:bls.status==='OBSERVING'?'BLS_DIRECT_READY':fred.status==='OBSERVING_HISTORICAL'?'FRED_REFERENCE_READY':'BLOCKED',
    source:bls.status==='OBSERVING'?'BLS_PUBLIC_DATA_API':fred.status==='OBSERVING_HISTORICAL'?'FRED_BLS_HISTORICAL_REFERENCE':null,
@@ -10,8 +27,10 @@ export function buildExperimentReadiness({bls={},fred={},brain={},autoBrain={},d
    reason:brain.status==='READY_FOR_VERIFIED_DEMO_CONTEXT'?
       (autoBrain.completed>0?null:autoBrain.enabled?'NO_SUCCESSFUL_REAL_DEMO_MODEL_PLAN_YET':'AUTO_RESEARCH_DISABLED'):
       'AI_KEY_NOT_CONFIGURED'},
-  {id:'DEMO_BROKER_SENSOR',status:demo.brokerConnected===true?'READY':'BLOCKED',
-   reason:demo.brokerConnected===true?null:'NO_ISOLATED_MT5_DEMO_CONNECTION'},
+  {id:'DEMO_BROKER_SENSOR',status:bothMarketsReady?'READY':'BLOCKED',
+   reason:bothMarketsReady?null:'ONE_OR_MORE_MARKETS_NOT_VERIFIED'},
+  {id:'PERSISTED_AI_DECISION',status:count(autoBrain.persistedDecisions)>0?'OBSERVED':'BLOCKED',
+   reason:count(autoBrain.persistedDecisions)>0?null:'NO_PERSISTED_AI_DECISION_OBSERVED'},
   {id:'DEMO_EXECUTOR_AUTH',status:execution.executorOnline===true?'CONNECTED':
      execution.enabled===true?'WAITING_FOR_EXECUTOR_POLL':'BLOCKED',
    reason:execution.executorOnline===true?null:
@@ -28,6 +47,8 @@ export function buildExperimentReadiness({bls={},fred={},brain={},autoBrain={},d
  ];
  const blockers=steps.filter(s=>s.status==='BLOCKED').map(s=>s.id);
  return {status:'EXPERIMENTAL_NOT_TRADE_READY',steps,blockers,
+  markets,bothMarketsReady,
+  observedLifecycle:{scope:'SINCE_CURRENT_PROCESS_START_NOT_DURABLE_TOTALS',modelAnalyses:count(autoBrain.completed),persistedDecisions:count(autoBrain.persistedDecisions),persistenceFailures:count(autoBrain.persistenceFailures),intentsCreated:count(execution.created),intentsDelivered:count(execution.delivered),brokerAcks:count(execution.brokerAcks),eaReportedFills:count(execution.filledAcks),mt5HistoryCrossCheckedFills:count(execution.mt5HistoryCrossCheckedFills),overdueAcks:count(execution.overdueAckCount)},
   codeDeployed:true,productionChanged:false,liveTradeAllowed:false,
   demoTradeAllowed:false,ordersCreated:0,
   autoResearchEnabled:autoBrain.enabled===true,realDemoAnalyses:autoBrain.completed||0,
