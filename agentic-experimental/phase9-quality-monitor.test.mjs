@@ -45,3 +45,14 @@ test('failed persistence reports a blocker even when model and sensor work',()=>
  assert.ok(r.globalReasons.includes('FORWARD_JOURNAL_WRITE_FAILURES'));
  assert.equal(r.markets.BTCUSD.status,'BLOCKED');
 });
+
+
+test('a signed 4-second quote does not raise a false stale incident; 7 seconds does',()=>{
+ const i=input();
+ for(const age of [4,6,7]){
+  i.sensor.markets.XAUUSD={...observed,quoteAgeSeconds:age,receivedAt:new Date((now-age)*1000).toISOString()};
+  const r=assess(i);
+  assert.equal(r.markets.XAUUSD.reasons.includes('BROKER_QUOTE_STALE'),age>6);
+  assert.equal(r.tradeAllowed,false);
+ }
+});
