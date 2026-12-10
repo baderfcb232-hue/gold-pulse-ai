@@ -71,6 +71,20 @@ export function reviewPaper(plan,ticks,{commissionPerUnit,slippagePerSide,maxGap
  let prev=start;
  for(const q of ticks){
   if(q.timestamp-prev>maxGapSeconds)return {status:'QUOTE_GAP',netR:null};
+  const result=reviewPaperTick(plan,q,{commissionPerUnit,slippagePerSide});
+  if(result.status!=='PENDING_FUTURE_QUOTES')return result;
+  prev=q.timestamp;
+ }
+ return {status:'PENDING_FUTURE_QUOTES',netR:null};
+}
+
+
+
+// Same exit rule for streaming and historical samples, with the original entry timestamp.
+export function reviewPaperTick(plan,q,{commissionPerUnit,slippagePerSide}={}){
+ const l=plan?.decision==='PAPER_LONG',p=plan?.paper;
+ if(!p||(!l&&plan?.decision!=='PAPER_SHORT')||!quote(q)||q.symbol!==plan.symbol||q.timestamp<=plan.asOf||
+    ![commissionPerUnit,slippagePerSide].every(x=>num(x)&&x>=0))return {status:'INVALID_PAPER_TICK',netR:null};
   const price=l?q.bid:q.ask;
   const stop=l?price<=p.stop:price>=p.stop, target=l?price>=p.target:price<=p.target;
   const expired=q.timestamp>=p.expiresAt;
@@ -81,7 +95,5 @@ export function reviewPaper(plan,ticks,{commissionPerUnit,slippagePerSide,maxGap
    return {status:'PAPER_SCORED',exitType,exitAt:q.timestamp,netR:net/p.riskDistance,
     executionVerified:false,profitabilityProven:false};
   }
-  prev=q.timestamp;
- }
  return {status:'PENDING_FUTURE_QUOTES',netR:null};
 }
