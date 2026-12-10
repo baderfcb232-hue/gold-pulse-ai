@@ -20,7 +20,7 @@ function barsOnly(rows) {
 function bank() {
   return {quote:null, bars:Object.fromEntries(frames.map(frame => [frame, []])), cycles:new Map(), lastSchedule:null};
 }
-export function createObservatory({clock = () => Date.now(), calendar = () => null} = {}) {
+export function createObservatory({clock = () => Date.now(), calendar = () => null, goldContext = () => null} = {}) {
   const markets = Object.fromEntries(symbols.map(symbol => [symbol, bank()]));
   const paper=createPaperLifecycle(), paired=createPairedAnalystReview();
   const snapshots=new Map();
@@ -46,7 +46,7 @@ export function createObservatory({clock = () => Date.now(), calendar = () => nu
     }
     const bar = snapshot.candlesM5.at(-1)?.time;
     snapshots.set(snapshot.symbol,snapshot);
-    try { paper.observe(snapshot,Math.floor(clock()/1000),calendar()); } catch { /* Paper never blocks the existing viewer. */ }
+    try { paper.observe(snapshot,Math.floor(clock()/1000),calendar(),snapshot.symbol==='XAUUSD'?goldContext():null); } catch { /* Paper never blocks the existing viewer. */ }
     try { paired.observe(snapshot,Math.floor(clock()/1000)); } catch { /* No effect on the original decision route. */ }
     m.lastSchedule = {at:now(), reason:schedule.reason, scheduled:schedule.scheduled === true};
     if (!schedule.scheduled) return;
@@ -66,7 +66,7 @@ export function createObservatory({clock = () => Date.now(), calendar = () => nu
   function decision(p, verdict) {
     const {symbol,closedBarTime,plan,features} = p;
     try{paired.record({snapshot:snapshots.get(symbol),now:Math.floor(clock()/1000),
-        closedBar:closedBarTime,baseline:plan,news:calendar()});}catch{ /* Research does not veto an existing Demo decision. */ }
+        closedBar:closedBarTime,baseline:plan,news:calendar(),goldMacro:symbol==='XAUUSD'?goldContext():null});}catch{ /* Research does not veto an existing Demo decision. */ }
     partial(symbol,closedBarTime,{thesis:plan.thesis,alternative:plan.counterThesis,evidence:plan.evidence,
       invalidation:plan.invalidation,riskNotes:plan.riskNotes,features, horizon:plan.timeHorizonMinutes,
       risk:{at:now(),status:verdict.created?'ACCEPTED':'BLOCKED',code:verdict.reason || null}});
@@ -149,6 +149,7 @@ export function createObservatory({clock = () => Date.now(), calendar = () => nu
   }
   return {observe,analysis,decision,acknowledge,history,read};
 }
+
 
 
 
