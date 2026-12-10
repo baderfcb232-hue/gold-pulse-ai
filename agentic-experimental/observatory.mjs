@@ -20,9 +20,9 @@ function barsOnly(rows) {
 function bank() {
   return {quote:null, bars:Object.fromEntries(frames.map(frame => [frame, []])), cycles:new Map(), lastSchedule:null};
 }
-export function createObservatory({clock = () => Date.now(), calendar = () => null, goldContext = () => null} = {}) {
+export function createObservatory({clock = () => Date.now(), calendar = () => null, goldContext = () => null, onPairedAudit = () => {}} = {}) {
   const markets = Object.fromEntries(symbols.map(symbol => [symbol, bank()]));
-  const paper=createPaperLifecycle(), paired=createPairedAnalystReview();
+  const paper=createPaperLifecycle(), paired=createPairedAnalystReview({onAudit:onPairedAudit});
   const snapshots=new Map();
   const acknowledgements = new Map();
   const historyDeals = new Map();
@@ -149,6 +149,7 @@ export function createObservatory({clock = () => Date.now(), calendar = () => nu
   }
   return {observe,analysis,decision,acknowledge,history,read};
 }
+
 
 
 
