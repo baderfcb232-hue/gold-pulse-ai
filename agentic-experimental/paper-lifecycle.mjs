@@ -12,7 +12,7 @@ export function createPaperLifecycle(){
   m.reviews.unshift({...m.open,result});m.reviews.length=Math.min(m.reviews.length,50);m.open=null;
   m.counts[result.status==='SCORED'?'scored':'unverified']++;
  }
- function observe(snapshot,now,news){
+ function observe(snapshot,now,news,goldMacro){
   const s=snapshot,m=markets[s?.symbol];
   if(!m||s.accountType!=='DEMO'||s.executionEnabled!==false||s.environment!=='EXPERIMENTAL_NABD_AGENTIC'||
      !int(now)||!int(s.timestamp)||s.timestamp>now||now-s.timestamp>6||
@@ -41,7 +41,7 @@ export function createPaperLifecycle(){
    return;
   }
   if(!int(bar)||(m.lastBar!==null&&bar<=m.lastBar))return;
-  const v=scenarioRead(s,now,{news});
+  const v=scenarioRead(s,now,{news,goldMacro});
   // Incomplete inputs may fill in later; do not consume a candle while its data isn't ready.
   if(!v.asOf)return;
   m.lastBar=bar;m.scenario=v;m.counts.analyzed++;
@@ -60,4 +60,5 @@ export function createPaperLifecycle(){
  }
  return {observe,report};
 }
+
 
