@@ -1,7 +1,7 @@
 // Read-only projection for the isolated Demo viewer. Only validated market fields leave the service.
 import { createHash, timingSafeEqual } from 'node:crypto';
 import {makeAnalystBrief} from './analyst-brief.mjs';
-import {scenarioRead} from './scenario-analyst.mjs';
+import {createPaperLifecycle} from './paper-lifecycle.mjs';
 const symbols = ['XAUUSD', 'BTCUSD'];
 const frames = ['M5', 'M15', 'H1', 'H4'];
 const iso = value => Number.isFinite(value) ? new Date(value * 1000).toISOString() : null;
@@ -21,6 +21,7 @@ function bank() {
 }
 export function createObservatory({clock = () => Date.now()} = {}) {
   const markets = Object.fromEntries(symbols.map(symbol => [symbol, bank()]));
+  const paper=createPaperLifecycle();
   const acknowledgements = new Map();
   const historyDeals = new Map();
   const now = () => new Date(clock()).toISOString();
@@ -42,11 +43,7 @@ export function createObservatory({clock = () => Date.now()} = {}) {
       m.bars[frame] = [...indexed.values()].sort((a,b)=>a.time-b.time).slice(-160);
     }
     const bar = snapshot.candlesM5.at(-1)?.time;
-    if(bar && m.lastScenarioBar!==bar){
-      const nowSec=Math.floor(clock()/1000);
-      const scenario=scenarioRead(snapshot,nowSec);
-      if(scenario.asOf!=null){ m.lastScenarioBar=bar; m.scenarioDesk=scenario; }
-    }
+    try { paper.observe(snapshot,Math.floor(clock()/1000)); } catch { /* Paper never blocks the existing viewer. */ }
     m.lastSchedule = {at:now(), reason:schedule.reason, scheduled:schedule.scheduled === true};
     if (!schedule.scheduled) return;
     partial(snapshot.symbol,bar,{at:now(),scheduledAt:now(),trigger:schedule.reason,quote:{...m.quote},
@@ -135,7 +132,8 @@ export function createObservatory({clock = () => Date.now()} = {}) {
       for(const cycle of rows){
         cycle.analystBrief=makeAnalystBrief({cycle,market,latestQuote:m.quote,now:at});
       }
-      out[symbol] = {scenarioDesk:m.scenarioDesk??null,analystBrief:rows[0]?.analystBrief??makeAnalystBrief({market,latestQuote:m.quote,now:at}),quote:m.quote,sourceStatus:sensor.markets?.[symbol]?.status || 'AWAITING_SENSOR',
+      const paperLifecycle=paper.report(symbol,Math.floor(Date.parse(at)/1000));
+      out[symbol] = {scenarioDesk:paperLifecycle.lastDecision,paperLifecycle,analystBrief:rows[0]?.analystBrief??makeAnalystBrief({market,latestQuote:m.quote,now:at}),quote:m.quote,sourceStatus:sensor.markets?.[symbol]?.status || 'AWAITING_SENSOR',
         lastSchedule:m.lastSchedule,active:active.includes(symbol),candles:m.bars,cycles:rows};
     }
     const frozen = symbols.flatMap(s=>[markets[s].cycles.get(requested)]).find(Boolean);
@@ -145,5 +143,6 @@ export function createObservatory({clock = () => Date.now()} = {}) {
   }
   return {observe,analysis,decision,acknowledge,history,read};
 }
+
 
 
