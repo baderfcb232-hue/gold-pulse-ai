@@ -8,7 +8,7 @@ const view=(x={})=>({version:'RETEST_SCENARIOS_SHADOW_V1',decision:'WAIT',reason
  hypothesisNotPrediction:true,executionAllowed:false,simulationOnly:true,...x});
 const quote=q=>stamp(q?.timestamp)&&num(q.bid)&&num(q.ask)&&q.bid>0&&q.ask>q.bid;
 
-export function scenarioRead(snapshot,at){
+export function scenarioRead(snapshot,at,{news=null}={}){
  const s=snapshot;
  if(s?.accountType!=='DEMO'||s?.executionEnabled!==false||s?.environment!=='EXPERIMENTAL_NABD_AGENTIC'||
     !symbols.includes(s?.symbol)||!quote(s)||!stamp(at)||s.timestamp>at||at-s.timestamp>6)
@@ -42,7 +42,21 @@ export function scenarioRead(snapshot,at){
  };
  const scenarios=[bounds('LONG'),bounds('SHORT')];
  const ready=scenarios.filter(x=>x.status==='CONFIRMED_IN_SHADOW');
- const identity={symbol:s.symbol,asOf:s.timestamp,closedBarAt:retest.time,horizonMinutes,scenarios};
+ const higher=[features.H1,features.H4];
+ const rangeMarket=higher.every(x=>Number.isFinite(x.atr14)&&
+  Math.abs(x.ema8-x.ema21)<=x.atr14*.25);
+ const regime=rangeMarket?'RANGE_LIKE':higher.every(x=>x.emaDirection==='UP')?'HIGHER_TREND_UP':
+  higher.every(x=>x.emaDirection==='DOWN')?'HIGHER_TREND_DOWN':'HIGHER_TREND_MIXED';
+ const upcoming=news?.near; 
+ const eventWindow=news?.state==='SCHEDULED_HIGH_IMPACT_WINDOW'&&
+   ['US_CPI','US_PAYROLLS','US_PPI'].includes(upcoming?.code)&&upcoming?.source==='US_BLS_OFFICIAL_SCHEDULE'&&
+   stamp(upcoming?.at)&&at>=upcoming.at-1800&&at<=upcoming.at+900;
+ const newsContext={state:eventWindow?'SCHEDULED_HIGH_IMPACT_WINDOW':
+   news?.state==='NO_NEARBY_BLS_EVENT'?'NO_NEARBY_BLS_EVENT':'SCHEDULE_UNVERIFIED',
+   scope:'US_CPI_PPI_PAYROLLS_ONLY',event:eventWindow?upcoming.code:null,liveNewsVerified:false};
+ const identity={regime,newsContext,symbol:s.symbol,asOf:s.timestamp,closedBarAt:retest.time,horizonMinutes,scenarios};
+ if(eventWindow)return view({...identity,reason:'WAIT_FOR_SCHEDULED_MACRO_RISK_WINDOW'});
+ if(rangeMarket)return view({...identity,reason:'WAIT_RANGE_NOT_A_TREND_RETEST'});
  if(spread>atr*.25||spread>(s.symbol==='BTCUSD'?80:2.5))return view({...identity,reason:'SPREAD_TOO_WIDE'});
  if(ready.length!==1)return view({...identity,reason:'NO_UNAMBIGUOUS_CONFIRMED_RETEST'});
  const long=ready[0].direction==='LONG',entry=long?s.ask:s.bid,d=Math.max(atr*1.5,spread*4);
@@ -97,3 +111,4 @@ export function reviewPaperTick(plan,q,{commissionPerUnit,slippagePerSide}={}){
   }
  return {status:'PENDING_FUTURE_QUOTES',netR:null};
 }
+
