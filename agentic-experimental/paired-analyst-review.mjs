@@ -13,7 +13,8 @@ const accepted=(s,now)=>SYMBOLS.includes(s?.symbol)&&s?.accountType==='DEMO'&&s?
 const common={retention:'BOUNDED_IN_MEMORY_RESETS_ON_RESTART',executionAllowed:false,ordersCreated:0,
  actualBrokerProfitability:false,comparison:'SIGNAL_SELECTION_ONLY_COMMON_PAPER_EXECUTION',costsAssumed:true};
 
-export function createPairedAnalystReview(){
+export function createPairedAnalystReview({onAudit=()=>{}}={}){
+ const audit=(event)=>{try{onAudit(event);}catch{/* Audit cannot affect research or execution. */}};
  const markets=Object.fromEntries(SYMBOLS.map(s=>[s,{current:null,lastBar:null,rows:[],
   n:{started:0,scored:0,bothWait:0,incomplete:0,skippedOverlap:0,skippedInput:0}}]));
  function finish(m,status,reason,base=null,challenger=null){
@@ -22,6 +23,8 @@ export function createPairedAnalystReview(){
    baselineNetR:base,challengerNetR:challenger,deltaNetR:base!==null&&challenger!==null?challenger-base:null});
   if(m.rows.length>160)m.rows.pop();
   m.n[status==='SCORED'?'scored':status==='BOTH_WAIT'?'bothWait':'incomplete']++;
+  audit({symbol:p.symbol,stage:status,reason,bar:p.bar,decisions:[p.base,p.challenger],
+   baselineNetR:base,challengerNetR:challenger});
   m.current=null;
  }
  function record({snapshot:s,now,closedBar,baseline,news,goldMacro}={}){
@@ -52,10 +55,11 @@ export function createPairedAnalystReview(){
      expiresAt:s.timestamp+POLICY.horizonSeconds,riskDistance:risk}};
   };
   m.lastBar=closedBar;m.n.started++;
-  m.current={bar:closedBar,at:s.timestamp,base,challenger,challengerReason:candidate.reason,plans:[plan(base),plan(challenger)],
+  m.current={symbol:s.symbol,bar:closedBar,at:s.timestamp,base,challenger,challengerReason:candidate.reason,plans:[plan(base),plan(challenger)],
     reviews:[null,null],expires:s.timestamp+POLICY.horizonSeconds,lastAt:s.timestamp,
     costs:{commissionPerUnit:POLICY.commissionR*risk,slippagePerSide:POLICY.slippageSpreadFractionPerSide*spread,
      maxGapSeconds:POLICY.maxGapSeconds}};
+  audit({symbol:s.symbol,stage:'RECORDED',bar:closedBar,decisions:[base,challenger]});
   if(base==='WAIT'&&challenger==='WAIT')finish(m,'BOTH_WAIT','NO_DIRECTIONAL_TRADE');
   return true;
  }
@@ -86,5 +90,6 @@ export function createPairedAnalystReview(){
  }
  return {record,observe,report};
 }
+
 
 
