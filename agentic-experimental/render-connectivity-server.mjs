@@ -2,7 +2,9 @@
 // No imports from production. No trading, database, Telegram, or signal routes.
 import http from 'node:http';
 import {authorizedView, createObservatory} from './observatory.mjs';
-const observatory = createObservatory();
+import {createOfficialEventWatch} from './official-event-watch.mjs';
+const officialMacro=createOfficialEventWatch();
+const observatory=createObservatory({calendar:()=>officialMacro.report()});
 import {HybridScheduler} from './hybrid-scheduler.mjs';
 import {createShadowFeedRunner} from './shadow-feed-runner.mjs';
 import {createPublicGoldObserver} from './gold-spot-public.mjs';
@@ -533,6 +535,8 @@ server.listen(port,'0.0.0.0',()=>{console.log('[NABD AGENTIC TEST] ready on port
   const timer=setInterval(()=>void feed.poll().then(r=>{if(r.status==='ERROR')console.log('[NABD REFERENCE FEED] ERROR',r.code);}),60000);
   timer.unref();
   const goldTimer=setInterval(()=>void goldSpot.poll().then(r=>{if(r.status==='ERROR')console.log('[NABD GOLD REFERENCE] ERROR',r.code);}),60000);goldTimer.unref();
+  void officialMacro.poll();
+  const officialMacroTimer=setInterval(()=>void officialMacro.poll(),6*60*60*1000);officialMacroTimer.unref();
   void economicCalendar.poll().then(r=>console.log('[NABD CALENDAR PREVIEW]',r.status));
   void blsIndicators.poll().then(r=>console.log('[NABD BLS SERIES]',r.status,r.code||''));
   void fredHistorical.poll().then(r=>console.log('[NABD FRED HISTORICAL REFERENCE]',r.status,r.code||''));
@@ -549,4 +553,5 @@ server.listen(port,'0.0.0.0',()=>{console.log('[NABD AGENTIC TEST] ready on port
   const calendarTimer=setInterval(()=>void economicCalendar.poll(),safeCalendarMinutes*60000);calendarTimer.unref();
   const goldCandlesTimer=setInterval(()=>void sources.check(),15*60000);goldCandlesTimer.unref();
 });
+
 
