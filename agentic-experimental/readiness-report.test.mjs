@@ -82,3 +82,31 @@ test('model output, persistence, delivery, ACK and history are separate observat
  assert.equal(r.independentlyVerifiedBrokerFills,0);
  assert.equal(r.demoTradeAllowed,false);
 });
+
+
+test('ready quotes do not imply enough EMA200 history on both symbols',()=>{
+ const m={status:'SENSOR_OBSERVED',multiTimeframeVerified:true};
+ const q={quoteFresh:true,quoteAgeSeconds:4,demoAccountVerified:true};
+ const all={M5:240,M15:240,H1:240,H4:240};
+ const args={sensor:{markets:{XAUUSD:{...m,candleCounts:all},BTCUSD:{...m,candleCounts:{...all,H4:199}}}},
+  execution:{sensorFreshness:{XAUUSD:q,BTCUSD:q}}};
+ const incomplete=buildExperimentReadiness(args);
+ assert.equal(incomplete.bothMarketsReady,true);
+ assert.equal(incomplete.bothMarketsHaveEma200History,false);
+ assert.equal(incomplete.markets.BTCUSD.candleCounts.H4,199);
+ assert.equal(incomplete.markets.BTCUSD.historyStatus,'INSUFFICIENT_EMA200_HISTORY');
+ assert.ok(incomplete.blockers.includes('DEMO_CANDLE_HISTORY'));
+ args.sensor.markets.BTCUSD.candleCounts=all;
+ const complete=buildExperimentReadiness(args);
+ assert.equal(complete.bothMarketsHaveEma200History,true);
+ assert.equal(complete.demoTradeAllowed,false);
+});
+
+test('an MT5 History match is distinct from a broker-signed attestation',()=>{
+ const s=buildExperimentReadiness({execution:{mt5HistoryCrossCheckedFills:1,filledAcks:1}});
+ const step=s.steps.find(x=>x.id==='DEMO_BROKER_FILL_VERIFICATION');
+ assert.equal(step.status,'MT5_HISTORY_CROSS_CHECKED');
+ assert.equal(step.reason,'SEPARATE_MT5_OBSERVER_NOT_BROKER_SIGNED');
+ assert.equal(s.independentlyVerifiedBrokerFills,0);
+ assert.equal(s.liveTradeAllowed,false);
+});
