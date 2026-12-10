@@ -3,6 +3,13 @@
 import {validateDailySession} from './lw-momentum20.mjs';
 const finite=x=>typeof x==='number'&&Number.isFinite(x);
 const valid=x=>Number.isSafeInteger(x)&&x>0;
+// Compact rows are authenticated by the existing envelope before decoding.
+const CANDLE_WINDOW=240;
+const FRAMES={M5:300,M15:900,H1:3600,H4:14400};
+const toBar=row=>Array.isArray(row)&&row.length===6&&
+ Number.isSafeInteger(row[5])&&row[5]>=0
+ ? {time:row[0],open:row[1],high:row[2],low:row[3],close:row[4],tickVolume:row[5]}
+ : null;
 const safeBars=(bars,n)=>bars.slice(-n).map(b=>{const c={time:b.time,open:b.open,high:b.high,low:b.low,close:b.close};for(const k of ['tickVolume','realVolume'])if(Number.isSafeInteger(b[k])&&b[k]>=0)c[k]=b[k];return c;});
 export function validateIsolatedDemoSnapshot(snapshot,now){
  const errors=[];
@@ -26,6 +33,20 @@ export function validateIsolatedDemoSnapshot(snapshot,now){
  if(!finite(snapshot.tickSize)||snapshot.tickSize<=0||!finite(snapshot.tickValue)||
     snapshot.tickValue<=0||!finite(snapshot.contractSize)||snapshot.contractSize<=0)
   errors.push('MISSING_BROKER_CONTRACT');
+ if(snapshot.candleEncoding!==undefined){
+  if(snapshot.candleEncoding!=='OHLCV_TUPLE_V1')
+   return {status:'REJECTED',errors:['UNKNOWN_CANDLE_ENCODING'],safe:null};
+  snapshot={...snapshot};
+  for(const frame of Object.keys(FRAMES)){
+   const field='candles'+frame;
+   const rows=snapshot[field];
+   if(!Array.isArray(rows)||rows.length<2||rows.length>CANDLE_WINDOW)
+    return {status:'REJECTED',errors:['INVALID_COMPACT_'+frame+'_COUNT'],safe:null};
+   snapshot[field]=rows.map(toBar);
+   if(snapshot[field].some(x=>x===null))
+    return {status:'REJECTED',errors:['INVALID_COMPACT_'+frame+'_ROW'],safe:null};
+  }
+ }
  if(!Array.isArray(snapshot.candlesM5)||snapshot.candlesM5.length<2||
     snapshot.candlesM5.length>500)errors.push('INSUFFICIENT_DEMO_CANDLES');
  else if(snapshot.candlesM5.some((c,i)=>!c||!valid(c.time)||![c.open,c.high,c.low,c.close].every(finite)||
@@ -38,12 +59,12 @@ export function validateIsolatedDemoSnapshot(snapshot,now){
  let multiTimeframeVerified=true;
  for(const frame of higherFrames){
   const bars=snapshot['candles'+frame];
-  const duration={M15:900,H1:3600,H4:14400}[frame];
+  const duration=FRAMES[frame];
   if(!Array.isArray(bars)||bars.length<2||bars.length>500){
    multiTimeframeVerified=false;
    errors.push('MISSING_'+frame+'_CANDLES');continue;
   }
-  if(bars.some((bar,i)=>!valid(bar.time)||![
+  if(bars.some((bar,i)=>!bar||!valid(bar.time)||![
    bar.open,bar.high,bar.low,bar.close].every(finite)||
    bar.low<=0||bar.low>Math.min(bar.open,bar.close)||
    bar.high<Math.max(bar.open,bar.close)||
@@ -64,12 +85,12 @@ export function validateIsolatedDemoSnapshot(snapshot,now){
   timestamp:snapshot.timestamp,
   bid:snapshot.bid,ask:snapshot.ask,tickSize:snapshot.tickSize,
   tickValue:snapshot.tickValue,contractSize:snapshot.contractSize,
-  candlesM5:safeBars(snapshot.candlesM5,240),
+  candlesM5:safeBars(snapshot.candlesM5,CANDLE_WINDOW),
   multiTimeframeVerified,
   dailySession:snapshot.symbol==='XAUUSD'?validateDailySession(snapshot.dailySession,snapshot.timestamp):null,
-  candlesM15:multiTimeframeVerified?safeBars(snapshot.candlesM15,100):null,
-  candlesH1:multiTimeframeVerified?safeBars(snapshot.candlesH1,80):null,
-  candlesH4:multiTimeframeVerified?safeBars(snapshot.candlesH4,60):null},
+  candlesM15:multiTimeframeVerified?safeBars(snapshot.candlesM15,CANDLE_WINDOW):null,
+  candlesH1:multiTimeframeVerified?safeBars(snapshot.candlesH1,CANDLE_WINDOW):null,
+  candlesH4:multiTimeframeVerified?safeBars(snapshot.candlesH4,CANDLE_WINDOW):null},
   executionAllowed:false,ordersSupported:false};
 }
 export function demoSensorReadiness(){
@@ -78,3 +99,4 @@ export function demoSensorReadiness(){
    requiresSeparateDemoCredentials:true,brokerConnected:false,
    ordersSupported:false,liveAccountSupported:false,productionBridgeAccessible:false};
 }
+
