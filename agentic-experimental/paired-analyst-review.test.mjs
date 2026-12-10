@@ -45,3 +45,11 @@ test('private observatory only pairs the exact candle and preserves original ris
  assert.equal(d.pairedPerformance.counts.started,1);
  assert.equal(d.cycles.find(x=>x.bar===bar).risk.code,'NO_AI_WATCH');
 });
+
+test('private audit reports paired lifecycle without account, credentials, levels or control of execution',()=>{
+ const events=[];const p=createPairedAnalystReview({onAudit:x=>{events.push(x);throw new Error('audit unavailable');}});
+ const s=make();assert.equal(record(p,s),true);p.observe({...s,timestamp:t+2,bid:s.ask+5,ask:s.ask+5.01},t+2);
+ assert.deepEqual(events.map(x=>x.stage),['RECORDED','SCORED']);
+ assert.deepEqual(Object.keys(events[1]).sort(),['bar','baselineNetR','challengerNetR','decisions','reason','stage','symbol']);
+ assert.equal(report(p).ordersCreated,0);
+});
