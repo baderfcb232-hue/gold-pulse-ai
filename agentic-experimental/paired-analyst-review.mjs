@@ -24,7 +24,7 @@ export function createPairedAnalystReview(){
   m.n[status==='SCORED'?'scored':status==='BOTH_WAIT'?'bothWait':'incomplete']++;
   m.current=null;
  }
- function record({snapshot:s,now,closedBar,baseline,news}={}){
+ function record({snapshot:s,now,closedBar,baseline,news,goldMacro}={}){
   const m=markets[s?.symbol];if(!m)return false;
   if(!validStamp(closedBar)||m.lastBar!==null&&closedBar<=m.lastBar)return false;
   if(m.current){m.n.skippedOverlap++;m.lastBar=closedBar;return false;}
@@ -33,7 +33,7 @@ export function createPairedAnalystReview(){
      !validNum(baseline.confidence)||baseline.confidence<0||baseline.confidence>1){
    m.n.skippedInput++;return false;
   }
-  const candidate=scenarioRead(s,now,{news});
+  const candidate=scenarioRead(s,now,{news,goldMacro});
   if(candidate.asOf!==s.timestamp){m.n.skippedInput++;return false;}
   const atr=multiTimeframeFeatures(s).M5?.atr14;
   const spread=s.ask-s.bid;
@@ -86,4 +86,5 @@ export function createPairedAnalystReview(){
  }
  return {record,observe,report};
 }
+
 
