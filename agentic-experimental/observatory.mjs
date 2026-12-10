@@ -2,6 +2,7 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import {makeAnalystBrief} from './analyst-brief.mjs';
 import {createPaperLifecycle} from './paper-lifecycle.mjs';
+import {createPairedAnalystReview} from './paired-analyst-review.mjs';
 const symbols = ['XAUUSD', 'BTCUSD'];
 const frames = ['M5', 'M15', 'H1', 'H4'];
 const iso = value => Number.isFinite(value) ? new Date(value * 1000).toISOString() : null;
@@ -21,7 +22,8 @@ function bank() {
 }
 export function createObservatory({clock = () => Date.now()} = {}) {
   const markets = Object.fromEntries(symbols.map(symbol => [symbol, bank()]));
-  const paper=createPaperLifecycle();
+  const paper=createPaperLifecycle(), paired=createPairedAnalystReview();
+  const snapshots=new Map();
   const acknowledgements = new Map();
   const historyDeals = new Map();
   const now = () => new Date(clock()).toISOString();
@@ -43,7 +45,9 @@ export function createObservatory({clock = () => Date.now()} = {}) {
       m.bars[frame] = [...indexed.values()].sort((a,b)=>a.time-b.time).slice(-160);
     }
     const bar = snapshot.candlesM5.at(-1)?.time;
+    snapshots.set(snapshot.symbol,snapshot);
     try { paper.observe(snapshot,Math.floor(clock()/1000)); } catch { /* Paper never blocks the existing viewer. */ }
+    try { paired.observe(snapshot,Math.floor(clock()/1000)); } catch { /* No effect on the original decision route. */ }
     m.lastSchedule = {at:now(), reason:schedule.reason, scheduled:schedule.scheduled === true};
     if (!schedule.scheduled) return;
     partial(snapshot.symbol,bar,{at:now(),scheduledAt:now(),trigger:schedule.reason,quote:{...m.quote},
@@ -61,6 +65,8 @@ export function createObservatory({clock = () => Date.now()} = {}) {
   }
   function decision(p, verdict) {
     const {symbol,closedBarTime,plan,features} = p;
+    try{paired.record({snapshot:snapshots.get(symbol),now:Math.floor(clock()/1000),
+        closedBar:closedBarTime,baseline:plan});}catch{ /* Research does not veto an existing Demo decision. */ }
     partial(symbol,closedBarTime,{thesis:plan.thesis,alternative:plan.counterThesis,evidence:plan.evidence,
       invalidation:plan.invalidation,riskNotes:plan.riskNotes,features, horizon:plan.timeHorizonMinutes,
       risk:{at:now(),status:verdict.created?'ACCEPTED':'BLOCKED',code:verdict.reason || null}});
@@ -133,7 +139,7 @@ export function createObservatory({clock = () => Date.now()} = {}) {
         cycle.analystBrief=makeAnalystBrief({cycle,market,latestQuote:m.quote,now:at});
       }
       const paperLifecycle=paper.report(symbol,Math.floor(Date.parse(at)/1000));
-      out[symbol] = {scenarioDesk:paperLifecycle.lastDecision,paperLifecycle,analystBrief:rows[0]?.analystBrief??makeAnalystBrief({market,latestQuote:m.quote,now:at}),quote:m.quote,sourceStatus:sensor.markets?.[symbol]?.status || 'AWAITING_SENSOR',
+      out[symbol] = {pairedPerformance:paired.report(symbol),scenarioDesk:paperLifecycle.lastDecision,paperLifecycle,analystBrief:rows[0]?.analystBrief??makeAnalystBrief({market,latestQuote:m.quote,now:at}),quote:m.quote,sourceStatus:sensor.markets?.[symbol]?.status || 'AWAITING_SENSOR',
         lastSchedule:m.lastSchedule,active:active.includes(symbol),candles:m.bars,cycles:rows};
     }
     const frozen = symbols.flatMap(s=>[markets[s].cycles.get(requested)]).find(Boolean);
@@ -143,6 +149,7 @@ export function createObservatory({clock = () => Date.now()} = {}) {
   }
   return {observe,analysis,decision,acknowledge,history,read};
 }
+
 
 
 
