@@ -1,5 +1,9 @@
 // Phase 9 — read-only quality assessment. Never grants trading permissions.
 // Distinguishes missing sensor, stale/partial quotes, AI inactivity and failed persistence.
+// Match the integration report's observation budget (not the ingestion gate).
+// The sensor still rejects quotes older than 2s at receipt. A later status
+// read may legitimately observe that accepted quote up to 6s old.
+const MAX_OBSERVED_QUOTE_AGE_SECONDS=6;
 const MARKETS=['XAUUSD','BTCUSD'];
 const finite=x=>typeof x==='number'&&Number.isFinite(x);
 const parseTime=x=>typeof x==='string'?Date.parse(x)/1000:null;
@@ -19,7 +23,7 @@ export function assessIsolatedQuality({sensor={},autoBrain={},model={},journal={
    if(current.status!=='SENSOR_OBSERVED')issues.push('SENSOR_NOT_RECENTLY_OBSERVED');
    if(current.multiTimeframeVerified!==true)issues.push('UNVERIFIED_MULTI_TIMEFRAME');
    if(!finite(current.quoteAgeSeconds)||current.quoteAgeSeconds<0||
-     current.quoteAgeSeconds>2)issues.push('BROKER_QUOTE_STALE');
+     current.quoteAgeSeconds>MAX_OBSERVED_QUOTE_AGE_SECONDS)issues.push('BROKER_QUOTE_STALE');
    const received=parseTime(current.receivedAt);
    if(!validClock||!finite(received)||received>now||now-received>10)
     issues.push('SENSOR_HEARTBEAT_STALE');
@@ -53,3 +57,4 @@ export function assessIsolatedQuality({sensor={},autoBrain={},model={},journal={
   brokerDealsVerified:false,tradeAllowed:false,executionAllowed:false,
   ordersCreated:0,liveTradingEnabled:false};
 }
+
