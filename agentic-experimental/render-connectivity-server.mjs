@@ -3,8 +3,10 @@
 import http from 'node:http';
 import {authorizedView, createObservatory} from './observatory.mjs';
 import {createOfficialEventWatch} from './official-event-watch.mjs';
+import {createGoldContextMonitor} from './gold-context.mjs';
 const officialMacro=createOfficialEventWatch();
-const observatory=createObservatory({calendar:()=>officialMacro.report()});
+const goldContext=createGoldContextMonitor();
+const observatory=createObservatory({calendar:()=>officialMacro.report(),goldContext:()=>goldContext.report()});
 import {HybridScheduler} from './hybrid-scheduler.mjs';
 import {createShadowFeedRunner} from './shadow-feed-runner.mjs';
 import {createPublicGoldObserver} from './gold-spot-public.mjs';
@@ -536,6 +538,9 @@ server.listen(port,'0.0.0.0',()=>{console.log('[NABD AGENTIC TEST] ready on port
   timer.unref();
   const goldTimer=setInterval(()=>void goldSpot.poll().then(r=>{if(r.status==='ERROR')console.log('[NABD GOLD REFERENCE] ERROR',r.code);}),60000);goldTimer.unref();
   void officialMacro.poll();
+  void goldContext.poll();
+  const goldContextTimer=setInterval(()=>void goldContext.poll({daily:false}),5*60000);goldContextTimer.unref();
+  const goldDailyTimer=setInterval(()=>void goldContext.poll(),6*60*60000+10000);goldDailyTimer.unref();
   const officialMacroTimer=setInterval(()=>void officialMacro.poll(),6*60*60*1000);officialMacroTimer.unref();
   void economicCalendar.poll().then(r=>console.log('[NABD CALENDAR PREVIEW]',r.status));
   void blsIndicators.poll().then(r=>console.log('[NABD BLS SERIES]',r.status,r.code||''));
@@ -553,5 +558,6 @@ server.listen(port,'0.0.0.0',()=>{console.log('[NABD AGENTIC TEST] ready on port
   const calendarTimer=setInterval(()=>void economicCalendar.poll(),safeCalendarMinutes*60000);calendarTimer.unref();
   const goldCandlesTimer=setInterval(()=>void sources.check(),15*60000);goldCandlesTimer.unref();
 });
+
 
 
