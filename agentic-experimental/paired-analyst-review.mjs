@@ -18,13 +18,13 @@ export function createPairedAnalystReview(){
   n:{started:0,scored:0,bothWait:0,incomplete:0,skippedOverlap:0,skippedInput:0}}]));
  function finish(m,status,reason,base=null,challenger=null){
   const p=m.current;
-  m.rows.unshift({bar:p.bar,at:p.at,decisions:[p.base,p.challenger],status,reason,
+  m.rows.unshift({bar:p.bar,at:p.at,decisions:[p.base,p.challenger],challengerReason:p.challengerReason,status,reason,
    baselineNetR:base,challengerNetR:challenger,deltaNetR:base!==null&&challenger!==null?challenger-base:null});
   if(m.rows.length>160)m.rows.pop();
   m.n[status==='SCORED'?'scored':status==='BOTH_WAIT'?'bothWait':'incomplete']++;
   m.current=null;
  }
- function record({snapshot:s,now,closedBar,baseline}={}){
+ function record({snapshot:s,now,closedBar,baseline,news}={}){
   const m=markets[s?.symbol];if(!m)return false;
   if(!validStamp(closedBar)||m.lastBar!==null&&closedBar<=m.lastBar)return false;
   if(m.current){m.n.skippedOverlap++;m.lastBar=closedBar;return false;}
@@ -33,7 +33,7 @@ export function createPairedAnalystReview(){
      !validNum(baseline.confidence)||baseline.confidence<0||baseline.confidence>1){
    m.n.skippedInput++;return false;
   }
-  const candidate=scenarioRead(s,now);
+  const candidate=scenarioRead(s,now,{news});
   if(candidate.asOf!==s.timestamp){m.n.skippedInput++;return false;}
   const atr=multiTimeframeFeatures(s).M5?.atr14;
   const spread=s.ask-s.bid;
@@ -52,7 +52,7 @@ export function createPairedAnalystReview(){
      expiresAt:s.timestamp+POLICY.horizonSeconds,riskDistance:risk}};
   };
   m.lastBar=closedBar;m.n.started++;
-  m.current={bar:closedBar,at:s.timestamp,base,challenger,plans:[plan(base),plan(challenger)],
+  m.current={bar:closedBar,at:s.timestamp,base,challenger,challengerReason:candidate.reason,plans:[plan(base),plan(challenger)],
     reviews:[null,null],expires:s.timestamp+POLICY.horizonSeconds,lastAt:s.timestamp,
     costs:{commissionPerUnit:POLICY.commissionR*risk,slippagePerSide:POLICY.slippageSpreadFractionPerSide*spread,
      maxGapSeconds:POLICY.maxGapSeconds}};
@@ -86,3 +86,4 @@ export function createPairedAnalystReview(){
  }
  return {record,observe,report};
 }
+
