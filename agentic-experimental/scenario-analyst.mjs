@@ -8,7 +8,7 @@ const view=(x={})=>({version:'RETEST_SCENARIOS_SHADOW_V1',decision:'WAIT',reason
  hypothesisNotPrediction:true,executionAllowed:false,simulationOnly:true,...x});
 const quote=q=>stamp(q?.timestamp)&&num(q.bid)&&num(q.ask)&&q.bid>0&&q.ask>q.bid;
 
-export function scenarioRead(snapshot,at,{news=null}={}){
+export function scenarioRead(snapshot,at,{news=null,goldMacro=null}={}){
  const s=snapshot;
  if(s?.accountType!=='DEMO'||s?.executionEnabled!==false||s?.environment!=='EXPERIMENTAL_NABD_AGENTIC'||
     !symbols.includes(s?.symbol)||!quote(s)||!stamp(at)||s.timestamp>at||at-s.timestamp>6)
@@ -54,7 +54,12 @@ export function scenarioRead(snapshot,at,{news=null}={}){
  const newsContext={state:eventWindow?'SCHEDULED_HIGH_IMPACT_WINDOW':
    news?.state==='NO_NEARBY_BLS_EVENT'?'NO_NEARBY_BLS_EVENT':'SCHEDULE_UNVERIFIED',
    scope:'US_CPI_PPI_PAYROLLS_ONLY',event:eventWindow?upcoming.code:null,liveNewsVerified:false};
- const identity={regime,newsContext,symbol:s.symbol,asOf:s.timestamp,closedBarAt:retest.time,horizonMinutes,scenarios};
+ const goldDesk=s.symbol==='XAUUSD'?goldMacro:null;
+ const fedAt=goldDesk?.fedPostReleaseWindow?.publishedAt;
+ const fedWindow=goldDesk?.fedPostReleaseWindow?.timestampSource==='OFFICIAL_FED_RSS_PUBDATE'&&
+  stamp(fedAt)&&fedAt<=at&&at-fedAt<=900;
+ const identity={regime,newsContext,goldDesk,symbol:s.symbol,asOf:s.timestamp,closedBarAt:retest.time,horizonMinutes,scenarios};
+ if(fedWindow)return view({...identity,reason:'WAIT_AFTER_OFFICIAL_FOMC_STATEMENT'});
  if(eventWindow)return view({...identity,reason:'WAIT_FOR_SCHEDULED_MACRO_RISK_WINDOW'});
  if(rangeMarket)return view({...identity,reason:'WAIT_RANGE_NOT_A_TREND_RETEST'});
  if(spread>atr*.25||spread>(s.symbol==='BTCUSD'?80:2.5))return view({...identity,reason:'SPREAD_TOO_WIDE'});
@@ -111,4 +116,5 @@ export function reviewPaperTick(plan,q,{commissionPerUnit,slippagePerSide}={}){
   }
  return {status:'PENDING_FUTURE_QUOTES',netR:null};
 }
+
 
