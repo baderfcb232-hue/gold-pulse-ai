@@ -1,5 +1,6 @@
 // Read-only projection for the isolated Demo viewer. Only validated market fields leave the service.
 import { createHash, timingSafeEqual } from 'node:crypto';
+import {makeAnalystBrief} from './analyst-brief.mjs';
 const symbols = ['XAUUSD', 'BTCUSD'];
 const frames = ['M5', 'M15', 'H1', 'H4'];
 const iso = value => Number.isFinite(value) ? new Date(value * 1000).toISOString() : null;
@@ -88,13 +89,13 @@ export function createObservatory({clock = () => Date.now()} = {}) {
       try { history = await journal.viewDecisions(validKey(requested) ? requested : null); journalState = 'CONNECTED'; }
       catch { journalState = 'READ_FAILED'; }
     }
-    const out = {};
+    const out = {}, at=now();
     for (const symbol of symbols) {
       const m = markets[symbol], cycles = new Map();
       for (const row of history.filter(r=>r.symbol === symbol)) {
         const plan = row.plan_summary || {}, bar = Number(row.bar), id = keyOf(symbol,bar);
         cycles.set(id,{id,symbol,bar,at:row.analyzed_at,analyzedAt:row.analyzed_at,stance:row.stance,
-          source:'journal',confidence:row.confidence,trigger:row.trigger,thesis:plan.thesis,alternative:plan.counterThesis,
+          source:'journal',fromJournal:true,confidence:row.confidence,trigger:row.trigger,thesis:plan.thesis,alternative:plan.counterThesis,
           evidence:plan.evidence || [],invalidation:plan.invalidation,riskNotes:plan.riskNotes,horizon:plan.timeHorizonMinutes,
           analysisIssue:!row.stance?{stage:row.analysis_status,reason:(row.reason_codes||[]).join(', '),at:row.analyzed_at}:null,
           evaluation:row.outcome_status ? {status:row.outcome_status,at:row.outcome_tick_at,hit:row.hit,direction:row.direction}:null,
@@ -124,13 +125,18 @@ export function createObservatory({clock = () => Date.now()} = {}) {
       const selected = ordered.find(c=>c.id===requested);
       const rows = ordered.slice(0,28);
       if(selected && !rows.includes(selected)) rows.push(selected);
-      out[symbol] = {quote:m.quote,sourceStatus:sensor.markets?.[symbol]?.status || 'AWAITING_SENSOR',
+      const market=sensor.markets?.[symbol];
+      for(const cycle of rows){
+        cycle.analystBrief=makeAnalystBrief({cycle,market,latestQuote:m.quote,now:at});
+      }
+      out[symbol] = {analystBrief:rows[0]?.analystBrief??makeAnalystBrief({market,latestQuote:m.quote,now:at}),quote:m.quote,sourceStatus:sensor.markets?.[symbol]?.status || 'AWAITING_SENSOR',
         lastSchedule:m.lastSchedule,active:active.includes(symbol),candles:m.bars,cycles:rows};
     }
     const frozen = symbols.flatMap(s=>[markets[s].cycles.get(requested)]).find(Boolean);
-    return {schema:1,environment:'ISOLATED_DEMO',asOf:now(),markets:out,
+    return {schema:1,environment:'ISOLATED_DEMO',asOf:at,markets:out,
       journal:journalState,executor:{online:trade.executorOnline,seenAt:trade.lastExecutorSeenAt},
       archivedChart:frozen?.candles ? {id:requested,candles:frozen.candles}:null};
   }
   return {observe,analysis,decision,acknowledge,history,read};
 }
+
