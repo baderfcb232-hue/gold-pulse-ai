@@ -37,7 +37,9 @@ export function createDemoIngest({secret='',clock=safeNow}={}){
     brokerServer:s.brokerServer,quoteAgeSeconds:now-s.timestamp,
     observedAt:new Date(s.timestamp*1000).toISOString(),
     receivedAt:new Date(s.receivedAt*1000).toISOString(),
-    multiTimeframeVerified:s.multiTimeframeVerified};
+    multiTimeframeVerified:s.multiTimeframeVerified,
+    candleCounts:Object.fromEntries(['M5','M15','H1','H4'].map(tf=>[tf,s['candles'+tf].length])),
+    ema200HistoryReady:['M5','M15','H1','H4'].every(tf=>s['candles'+tf].length>=200)};
   }
   const fresh=Object.values(markets).some(x=>x.status==='SENSOR_OBSERVED');
   return {status:!configured?'AUTH_SECRET_NOT_CONFIGURED':fresh?'OBSERVING_ISOLATED_DEMO':accepted?'STALE_SENSOR':'AWAITING_SENSOR',
@@ -109,3 +111,4 @@ export function createDemoIngest({secret='',clock=safeNow}={}){
  }
  return {receive,report,getLatest};
 }
+
