@@ -6,13 +6,14 @@ import {validateResearchContext,DECISION_POLICY_VERSION} from './research-brain.
 import {multiTimeframeFeatures} from './market-features.mjs';
 import {reviewDecision} from './decision-critic.mjs';
 import {buildFusionEvidence} from './fusion-evidence.mjs';
+import {buildGoldAnalystContext,goldContextAudit} from './gold-analyst-context.mjs';
 
 const utc=t=>new Date(t*1000).toISOString();
 const noOrders=Object.freeze({executionAllowed:false,ordersCreated:0,tradeAllowed:false});
 const durations=Object.freeze({M5:300,M15:900,H1:3600,H4:14400});
 export function createDemoAutoBrain({
  brains={},scheduler,clock=()=>Math.floor(Date.now()/1000),
- enabled=false,spreadLimits={XAUUSD:2.5,BTCUSD:80},journalProvider=()=>null,onAudit=()=>{},onPlan=()=>{},onComparison=()=>{}
+ enabled=false,spreadLimits={XAUUSD:2.5,BTCUSD:80},journalProvider=()=>null,goldAdvisory=()=>({}),onAudit=()=>{},onPlan=()=>{},onComparison=()=>{}
 }={}){
  if(!scheduler||typeof scheduler.consider!=='function')throw Error('SCHEDULER_REQUIRED');
  let scheduled=0,completed=0,blocked=0,persistenceFailures=0,persistedDecisions=0;
@@ -31,6 +32,13 @@ export function createDemoAutoBrain({
     blocked++;record(symbol,'BLOCKED',{reason:'STALE_OR_INVALID_BROKER_SNAPSHOT'});return;
    }
    const clean=checked.safe;
+   let gold=null;
+   if(symbol==='XAUUSD'){
+    let inputs={};
+    try{inputs=goldAdvisory(clean.timestamp)??{};}catch{/* Technical analysis remains usable. */}
+    gold=buildGoldAnalystContext(inputs.calendar,inputs.macro,clean.timestamp);
+   }
+   const goldAdvisoryAudit=goldContextAudit(gold);
    const ctx={symbol,feedType:'MT5_DEMO_BROKER',observedAt:clean.timestamp,
     bid:clean.bid,ask:clean.ask,spreadLimit:spreadLimits[symbol],
     candlesVerified:true,multiTimeframeVerified:clean.multiTimeframeVerified,
@@ -42,7 +50,7 @@ export function createDemoAutoBrain({
     technicalEvidence:multiTimeframeFeatures(clean),
     fusionEvidence:buildFusionEvidence(clean),
     // Unlicensed/late economic headlines never become release-time evidence.
-    news:{classification:'NONE'}};
+    news:{classification:'NONE'},...(gold?{goldOfficialContext:gold}:{})};
    const ready=validateResearchContext(ctx,now);
    if(ready.status!=='RESEARCH_CONTEXT_READY'){
     blocked++;record(symbol,'BLOCKED',{reason:ready.reasons.join(',')});return;
@@ -72,7 +80,7 @@ export function createDemoAutoBrain({
      timeHorizonMinutes:result.plan.timeHorizonMinutes,
      closedBarAt:utc(trigger.closedBarTime),
      trigger:trigger.reason,schedulingEvidence:trigger.schedulingEvidence||null,decisionPolicyVersion:DECISION_POLICY_VERSION,waitReassessment:result.plan.stance==='WAIT'?(result.plan.riskNotes||'').slice(0,240):null,reasonSummary:(result.plan.thesis||'').slice(0,180),
-     evidenceCount:result.plan.evidence?.length||0,fusionEvidenceVersion:ctx.fusionEvidence.version,critic,simulationOnly:true});
+     evidenceCount:result.plan.evidence?.length||0,fusionEvidenceVersion:ctx.fusionEvidence.version,...(goldAdvisoryAudit?{goldAdvisory:goldAdvisoryAudit}:{}),critic,simulationOnly:true});
    }
    const journal=journalProvider();
    let auditable=false;
@@ -83,7 +91,7 @@ export function createDemoAutoBrain({
       stance:result.plan?.stance||null,
       confidence:result.plan?.confidence??null,
       reasonCodes:result.reasons||[],analyzedAt:clock(),plan:result.plan||null,critic,
-      researchEvidence:{version:ctx.fusionEvidence.version,regime:ctx.fusionEvidence.adaptive?.regime,candidate:ctx.fusionEvidence.adaptive?.candidate,lwPolicy:ctx.fusionEvidence.larryWilliams?.version,lwStatus:ctx.fusionEvidence.larryWilliams?.status,lwCandidate:ctx.fusionEvidence.larryWilliams?.candidate||null}});
+      researchEvidence:{...(goldAdvisoryAudit?{goldAdvisory:goldAdvisoryAudit}:{}),version:ctx.fusionEvidence.version,regime:ctx.fusionEvidence.adaptive?.regime,candidate:ctx.fusionEvidence.adaptive?.candidate,lwPolicy:ctx.fusionEvidence.larryWilliams?.version,lwStatus:ctx.fusionEvidence.larryWilliams?.status,lwCandidate:ctx.fusionEvidence.larryWilliams?.candidate||null}});
      auditable=saved?.inserted===true;
      if(auditable&&result.status==='RESEARCH_ANALYSIS_ONLY'&&result.plan){
       persistedDecisions++;
