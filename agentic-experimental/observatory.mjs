@@ -2,6 +2,7 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import {makeAnalystBrief} from './analyst-brief.mjs';
 import {createPaperLifecycle} from './paper-lifecycle.mjs';
+import {scenarioRead,scenarioGoldShortFrameResearch} from './scenario-analyst.mjs';
 import {createPairedAnalystReview} from './paired-analyst-review.mjs';
 const symbols = ['XAUUSD', 'BTCUSD'];
 const frames = ['M5', 'M15', 'H1', 'H4'];
@@ -20,7 +21,7 @@ function barsOnly(rows) {
 function bank() {
   return {quote:null, bars:Object.fromEntries(frames.map(frame => [frame, []])), cycles:new Map(), lastSchedule:null};
 }
-export function createObservatory({clock = () => Date.now(), calendar = () => null, goldContext = () => null, onPairedAudit = () => {}} = {}) {
+export function createObservatory({clock = () => Date.now(), calendar = () => null, goldContext = () => null, onPairedAudit = () => {}, onGoldFrameAudit = () => {}} = {}) {
   const markets = Object.fromEntries(symbols.map(symbol => [symbol, bank()]));
   const paper=createPaperLifecycle(), paired=createPairedAnalystReview({onAudit:onPairedAudit});
   const snapshots=new Map();
@@ -34,6 +35,20 @@ export function createObservatory({clock = () => Date.now(), calendar = () => nu
     cycles.set(id,cycle);
     while (cycles.size > 36) cycles.delete(cycles.keys().next().value);
   };
+  const goldFrameReview=createPairedAnalystReview({onAudit:onGoldFrameAudit,candidatePolicy:scenarioGoldShortFrameResearch});
+  let goldFrameBar=null;
+  function observeGoldFrames(s, at, bar) {
+    // Score with future ticks before starting another comparison. Use one accepted
+    // closed candle per opportunity, independent of the AI call budget.
+    goldFrameReview.observe(s,at);
+    if(!Number.isSafeInteger(bar)||(goldFrameBar!==null&&bar<=goldFrameBar))return;
+    const news=calendar(),goldMacro=goldContext();
+    const strict=scenarioRead(s,at,{news,goldMacro});
+    if(strict.asOf!==s.timestamp)return;
+    const stance=strict.decision==='PAPER_LONG'?'BUY_WATCH':strict.decision==='PAPER_SHORT'?'SELL_WATCH':'WAIT';
+    goldFrameReview.record({snapshot:s,now:at,closedBar:bar,baseline:{stance,confidence:1},news,goldMacro});
+    goldFrameBar=bar;
+  }
   function observe(snapshot, schedule) {
     const m = markets[snapshot?.symbol];
     if (!m || snapshot.accountType !== 'DEMO' || !snapshot.multiTimeframeVerified) return;
@@ -48,6 +63,7 @@ export function createObservatory({clock = () => Date.now(), calendar = () => nu
     snapshots.set(snapshot.symbol,snapshot);
     try { paper.observe(snapshot,Math.floor(clock()/1000),calendar(),snapshot.symbol==='XAUUSD'?goldContext():null); } catch { /* Paper never blocks the existing viewer. */ }
     try { paired.observe(snapshot,Math.floor(clock()/1000)); } catch { /* No effect on the original decision route. */ }
+    if(snapshot.symbol==='XAUUSD')try{observeGoldFrames(snapshot,Math.floor(clock()/1000),bar);}catch{/* Separate research, never executes. */}
     m.lastSchedule = {at:now(), reason:schedule.reason, scheduled:schedule.scheduled === true};
     if (!schedule.scheduled) return;
     partial(snapshot.symbol,bar,{at:now(),scheduledAt:now(),trigger:schedule.reason,quote:{...m.quote},
@@ -139,7 +155,7 @@ export function createObservatory({clock = () => Date.now(), calendar = () => nu
         cycle.analystBrief=makeAnalystBrief({cycle,market,latestQuote:m.quote,now:at});
       }
       const paperLifecycle=paper.report(symbol,Math.floor(Date.parse(at)/1000));
-      out[symbol] = {pairedPerformance:paired.report(symbol),scenarioDesk:paperLifecycle.lastDecision,paperLifecycle,analystBrief:rows[0]?.analystBrief??makeAnalystBrief({market,latestQuote:m.quote,now:at}),quote:m.quote,sourceStatus:sensor.markets?.[symbol]?.status || 'AWAITING_SENSOR',
+      out[symbol] = {goldFramePaper:symbol==='XAUUSD'?goldFrameReview.report(symbol):null,pairedPerformance:paired.report(symbol),scenarioDesk:paperLifecycle.lastDecision,paperLifecycle,analystBrief:rows[0]?.analystBrief??makeAnalystBrief({market,latestQuote:m.quote,now:at}),quote:m.quote,sourceStatus:sensor.markets?.[symbol]?.status || 'AWAITING_SENSOR',
         lastSchedule:m.lastSchedule,active:active.includes(symbol),candles:m.bars,cycles:rows};
     }
     const frozen = symbols.flatMap(s=>[markets[s].cycles.get(requested)]).find(Boolean);
