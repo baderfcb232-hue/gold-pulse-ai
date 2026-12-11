@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {scenarioRead,reviewPaper} from './scenario-analyst.mjs';
+import {scenarioRead,scenarioGoldShortFrameResearch,reviewPaper} from './scenario-analyst.mjs';
 import {createObservatory} from './observatory.mjs';
 const t=1796940010;
 const frames={M5:300,M15:900,H1:3600,H4:14400};
@@ -60,4 +60,24 @@ test('authenticated observatory projection can display candidate without a solve
  assert.equal(r.markets.XAUUSD.scenarioDesk.decision,'PAPER_LONG');
  assert.equal(r.markets.XAUUSD.scenarioDesk.simulationOnly,true);
  assert.equal(r.markets.BTCUSD.scenarioDesk,null);
+});
+
+test('short-frame gold research can test a retest despite higher-frame disagreement without touching the strict policy',async()=>{
+ const s=make(), opposite=make({short:true});
+ s.candlesH1=opposite.candlesH1;s.candlesH4=opposite.candlesH4;
+ assert.equal(scenarioRead(s,t).decision,'WAIT');
+ const candidate=scenarioGoldShortFrameResearch(s,t);
+ assert.equal(candidate.decision,'PAPER_LONG');
+ assert.equal(candidate.executionAllowed,false);
+ const o=createObservatory({clock:()=>t*1000});o.observe(s,{scheduled:false});
+ const {goldFramePaper,scenarioDesk,pairedPerformance}=(await o.read({sensor:{},trade:{}})).markets.XAUUSD;
+ assert.equal(goldFramePaper.counts.started,1);
+ assert.equal(scenarioDesk.decision,'WAIT');
+ assert.equal(pairedPerformance.counts.started,0);
+ assert.equal(goldFramePaper.ordersCreated,0);
+});
+test('alternative still rejects invalidated breaks, Bitcoin and live accounts',()=>{
+ const failed=make({hold:false});assert.equal(scenarioGoldShortFrameResearch(failed,t).decision,'WAIT');
+ assert.equal(scenarioGoldShortFrameResearch({...make(),symbol:'BTCUSD'},t).reason,'GOLD_RESEARCH_ONLY');
+ assert.equal(scenarioGoldShortFrameResearch({...make(),accountType:'LIVE'},t).decision,'WAIT');
 });
