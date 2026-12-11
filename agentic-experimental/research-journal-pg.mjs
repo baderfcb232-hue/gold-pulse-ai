@@ -12,10 +12,18 @@ import {parseComparable} from './news-surprise.mjs';
 // Requires explicit isolated DATABASE URL, 'pg' package at runtime and schema migration.
 // No automatic connection to any production database.
 export const ISOLATED_DB_NAME='nabd_agentic_research_test';
-export function assertIsolatedDatabase(name){
- if(name!==ISOLATED_DB_NAME)throw Error('WRONG_DATABASE_FAIL_CLOSED');
+const REPLACEMENT_DB_NAME='nabd_agentic_research_demo_dec11';
+const REPLACEMENT_DB_HOST='dpg-dcdqutd6e07s73a33k00-a';
+export function verifyResearchDatabaseTarget(parsed){
+ const name=parsed.pathname.slice(1);
+ if(name===ISOLATED_DB_NAME)return ISOLATED_DB_NAME;
+ if(name===REPLACEMENT_DB_NAME&&parsed.hostname===REPLACEMENT_DB_HOST)return REPLACEMENT_DB_NAME;
+ throw Error('WRONG_DATABASE_FAIL_CLOSED');
 }
-export function createResearchJournal({query,clock}={}){
+export function assertIsolatedDatabase(name,expected=ISOLATED_DB_NAME){
+ if(![ISOLATED_DB_NAME,REPLACEMENT_DB_NAME].includes(expected)||name!==expected)throw Error('WRONG_DATABASE_FAIL_CLOSED');
+}
+export function createResearchJournal({query,clock,expectedDatabase=ISOLATED_DB_NAME}={}){
  if(typeof query!=='function')throw Error('JOURNAL_QUERY_REQUIRED');
  let verified=false;
  const durable=createDurableForwardStore({query,clock});
@@ -26,9 +34,9 @@ export function createResearchJournal({query,clock}={}){
  const fusion=createFusionStore({query,clock});
  async function verify(){
   const result=await query('SELECT current_database() AS database_name',[]);
-  assertIsolatedDatabase(result?.rows?.[0]?.database_name);
+  assertIsolatedDatabase(result?.rows?.[0]?.database_name,expectedDatabase);
   verified=true;
-  return {connected:true,database:ISOLATED_DB_NAME};
+  return {connected:true,database:expectedDatabase};
  }
  function ensure(){if(!verified)throw Error('JOURNAL_NOT_VERIFIED');}
  async function saveForecast({provider,id,scheduledAt,observedAt,raw,unit=null,numeric=null}){
@@ -265,7 +273,7 @@ export function createResearchJournal({query,clock}={}){
   saveForward:async x=>{ensure();return durable.save(x)},
   observeForward:async x=>{ensure();return durable.observe(x)},
   forwardReport:async()=>{ensure();return durable.report()},
-  status:()=>({verified,database:verified?ISOLATED_DB_NAME:null,
+  status:()=>({verified,database:verified?expectedDatabase:null,
    writesAllowed:verified,persistenceConnected:verified})};
 }
 export async function connectResearchJournal({url=process.env.NABD_TEST_RESEARCH_DATABASE_URL,clock}={}){
@@ -273,11 +281,12 @@ export async function connectResearchJournal({url=process.env.NABD_TEST_RESEARCH
  let parsed;try{parsed=new URL(url);}catch{return {status:'INVALID_DATABASE_URL',journal:null};}
  if(!['postgresql:','postgres:'].includes(parsed.protocol)||!parsed.hostname)
   return {status:'INVALID_DATABASE_URL',journal:null};
+ let expectedDatabase;try{expectedDatabase=verifyResearchDatabaseTarget(parsed);}catch{return {status:'WRONG_DATABASE_FAIL_CLOSED',journal:null};}
  try{
   const {default:pg}=await import('pg');
   const pool=new pg.Pool({connectionString:url,max:2,connectionTimeoutMillis:5000,
     idleTimeoutMillis:10000,ssl:undefined});
-  const journal=createResearchJournal({query:(sql,args)=>pool.query(sql,args),clock});
+  const journal=createResearchJournal({query:(sql,args)=>pool.query(sql,args),clock,expectedDatabase});
   try{
    await journal.verify(); // Critical: verify exact test DB name before ANY DDL.
    const migration=await readFile(new URL('./sql/001_research_journal.sql',import.meta.url),'utf8');
