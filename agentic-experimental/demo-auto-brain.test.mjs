@@ -147,3 +147,33 @@ test('observed persisted decision count only advances on unique successful durab
   assert.equal(result.persistenceFailures,mode==='failed'?1:0);
  }
 });
+
+test('official macro context reaches only the primary gold model and is journaled as advisory',async()=>{
+ const g=[],b=[],writes=[];
+ const {ingest}=ingress({BTCUSD:snapshot('BTCUSD')});
+ const ai=createDemoAutoBrain({brains:{XAUUSD:fakeBrain(g),BTCUSD:fakeBrain(b)},scheduler:new HybridScheduler(),
+  clock:()=>now,enabled:true,goldAdvisory:at=>({
+   calendar:{source:'US_BLS_OFFICIAL_SCHEDULE',calendarCheckedAt:at-60,state:'SCHEDULED_HIGH_IMPACT_WINDOW',
+    near:{source:'US_BLS_OFFICIAL_SCHEDULE',code:'US_CPI',at:at-20,actual:999,text:'UNTRUSTED_EXAMPLE'}},
+   macro:{fedPostReleaseWindow:{code:'FED_FOMC_STATEMENT_PUBLISHED',timestampSource:'OFFICIAL_FED_RSS_PUBDATE',publishedAt:at-30,text:'UNTRUSTED_EXAMPLE'}}}),
+  journalProvider:()=>({saveAnalysis:async row=>{writes.push(row);return {inserted:true}}})});
+ ai.onSnapshot(ingest.getLatest('XAUUSD'));ai.onSnapshot(ingest.getLatest('BTCUSD'));
+ await ai.flush();
+ assert.equal(g.length,1);assert.equal(b.length,1);
+ assert.equal(g[0].news.classification,'NONE');assert.equal(b[0].goldOfficialContext,undefined);
+ assert.equal(g[0].goldOfficialContext.blsSchedule.event.phase,'SCHEDULED_TIME_PASSED');
+ assert.ok(g[0].goldOfficialContext.fedPublication);
+ assert.ok(!JSON.stringify(g[0].goldOfficialContext).includes('UNTRUSTED_EXAMPLE'));
+ assert.equal(g[0].goldOfficialContext.verifiedReleaseSurprise,false);
+ assert.equal(writes.find(x=>x.symbol==='XAUUSD').researchEvidence.goldAdvisory.fedPublished,true);
+ assert.equal(ai.report().ordersCreated,0);
+});
+test('missing advisory inputs do not interrupt technical analysis',async()=>{
+ const called=[],{ingest}=ingress();
+ const ai=createDemoAutoBrain({brains:{XAUUSD:fakeBrain(called)},scheduler:new HybridScheduler(),clock:()=>now,
+  enabled:true,goldAdvisory:()=>{throw Error('test unavailable')}});
+ ai.onSnapshot(ingest.getLatest('XAUUSD'));await ai.flush();
+ assert.equal(called[0].goldOfficialContext.blsSchedule.status,'UNVERIFIED');
+ assert.equal(called[0].goldOfficialContext.fedPublication,null);
+ assert.equal(ai.report().completed,1);
+});
