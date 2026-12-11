@@ -8,7 +8,15 @@ const view=(x={})=>({version:'RETEST_SCENARIOS_SHADOW_V1',decision:'WAIT',reason
  hypothesisNotPrediction:true,executionAllowed:false,simulationOnly:true,...x});
 const quote=q=>stamp(q?.timestamp)&&num(q.bid)&&num(q.ask)&&q.bid>0&&q.ask>q.bid;
 
-export function scenarioRead(snapshot,at,{news=null,goldMacro=null}={}){
+export function scenarioRead(snapshot,at,context={}){
+ return readScenario(snapshot,at,context,false);
+}
+// Gold-only paper research; no strategy or execution reads this result.
+export function scenarioGoldShortFrameResearch(snapshot,at,context={}){
+ if(snapshot?.symbol!=='XAUUSD')return view({reason:'GOLD_RESEARCH_ONLY'});
+ return readScenario(snapshot,at,context,true);
+}
+function readScenario(snapshot,at,{news=null,goldMacro=null}={},shortFramesOnly){
  const s=snapshot;
  if(s?.accountType!=='DEMO'||s?.executionEnabled!==false||s?.environment!=='EXPERIMENTAL_NABD_AGENTIC'||
     !symbols.includes(s?.symbol)||!quote(s)||!stamp(at)||s.timestamp>at||at-s.timestamp>6)
@@ -30,14 +38,14 @@ export function scenarioRead(snapshot,at,{news=null,goldMacro=null}={}){
  const horizonMinutes=30;
  const bounds=dir=>{
   const long=dir==='LONG', side=long?'UP':'DOWN',level=long?hi:lo;
-  const aligned=['M5','M15','H1','H4'].every(tf=>features[tf].emaDirection===side);
+  const aligned=(shortFramesOnly?['M5','M15']:['M5','M15','H1','H4']).every(tf=>features[tf].emaDirection===side);
   const beyond=x=>long?x>level:x<level;
   const crossed=beyond(br.close)&&beyond(retest.close);
   const tested=long?retest.low<=level+atr*.15:retest.high>=level-atr*.15;
   const invalidated=long?retest.low<level-atr*.35:retest.high>level+atr*.35;
   const liveHeld=beyond(long?s.bid:s.ask);
   return {direction:dir,level,invalidation:long?level-atr*.35:level+atr*.35,
-   confirm:'CLOSED_M5_BREAK_AND_RETEST_WITH_ALIGNED_TREND',checks:{aligned,crossed,tested,invalidated,liveHeld},
+   confirm:shortFramesOnly?'CLOSED_M5_BREAK_AND_RETEST_WITH_M5_M15_ALIGNMENT':'CLOSED_M5_BREAK_AND_RETEST_WITH_ALIGNED_TREND',checks:{aligned,crossed,tested,invalidated,liveHeld},
    status:aligned&&crossed&&tested&&!invalidated&&liveHeld?'CONFIRMED_IN_SHADOW':'UNCONFIRMED'};
  };
  const scenarios=[bounds('LONG'),bounds('SHORT')];
