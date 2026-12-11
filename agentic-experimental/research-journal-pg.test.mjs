@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createResearchJournal,connectResearchJournal} from './research-journal-pg.mjs';
+import {createResearchJournal,connectResearchJournal,verifyResearchDatabaseTarget} from './research-journal-pg.mjs';
 test('reject production database before any inserts',async()=>{
  let writes=0;
  const j=createResearchJournal({query:async(sql)=>{if(sql.startsWith('SELECT current_database'))return {rows:[{database_name:'nabd_accounts'}]};writes++;return {rowCount:1};}});
@@ -29,4 +29,24 @@ test('do not store post-event forecast as point-in-time',async()=>{
 test('no database credentials stays not configured',async()=>{
  const r=await connectResearchJournal({url:null});
  assert.equal(r.status,'NOT_CONFIGURED');
+});
+
+const replacement='nabd_agentic_research_demo_dec11';
+test('replacement is limited to the exact private Render target',async()=>{
+ const known=new URL('postgres://dpg-dcdqutd6e07s73a33k00-a/'+replacement);
+ assert.equal(verifyResearchDatabaseTarget(known),replacement);
+ for(const bad of ['postgres://other/'+replacement,'postgres://dpg-dcdqutd6e07s73a33k00-a/nabd_accounts']){
+  assert.equal((await connectResearchJournal({url:bad})).status,'WRONG_DATABASE_FAIL_CLOSED');
+ }
+});
+test('replacement verifies database identity before any writes and reports the real name',async()=>{
+ const make=actual=>createResearchJournal({expectedDatabase:replacement,query:async sql=>{
+  assert.match(sql,/^SELECT current_database/);
+  return {rows:[{database_name:actual}]};
+ }});
+ await assert.rejects(()=>make('nabd_accounts').verify(),/WRONG_DATABASE_FAIL_CLOSED/);
+ await assert.rejects(()=>make('nabd_agentic_research_test').verify(),/WRONG_DATABASE_FAIL_CLOSED/);
+ const j=make(replacement);
+ assert.deepEqual(await j.verify(),{connected:true,database:replacement});
+ assert.equal(j.status().database,replacement);
 });
