@@ -13,7 +13,7 @@ const accepted=(s,now)=>SYMBOLS.includes(s?.symbol)&&s?.accountType==='DEMO'&&s?
 const common={retention:'BOUNDED_IN_MEMORY_RESETS_ON_RESTART',executionAllowed:false,ordersCreated:0,
  actualBrokerProfitability:false,comparison:'SIGNAL_SELECTION_ONLY_COMMON_PAPER_EXECUTION',costsAssumed:true};
 
-export function createPairedAnalystReview({onAudit=()=>{}}={}){
+export function createPairedAnalystReview({onAudit=()=>{},candidatePolicy=scenarioRead}={}){
  const audit=(event)=>{try{onAudit(event);}catch{/* Audit cannot affect research or execution. */}};
  const markets=Object.fromEntries(SYMBOLS.map(s=>[s,{current:null,lastBar:null,rows:[],
   n:{started:0,scored:0,bothWait:0,incomplete:0,skippedOverlap:0,skippedInput:0}}]));
@@ -36,7 +36,7 @@ export function createPairedAnalystReview({onAudit=()=>{}}={}){
      !validNum(baseline.confidence)||baseline.confidence<0||baseline.confidence>1){
    m.n.skippedInput++;return false;
   }
-  const candidate=scenarioRead(s,now,{news,goldMacro});
+  const candidate=candidatePolicy(s,now,{news,goldMacro});
   if(candidate.asOf!==s.timestamp){m.n.skippedInput++;return false;}
   const atr=multiTimeframeFeatures(s).M5?.atr14;
   const spread=s.ask-s.bid;
