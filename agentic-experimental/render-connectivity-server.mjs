@@ -7,6 +7,7 @@ import {createGoldContextMonitor} from './gold-context.mjs';
 const officialMacro=createOfficialEventWatch();
 const goldContext=createGoldContextMonitor();
 const observatory=createObservatory({calendar:()=>officialMacro.report(),goldContext:()=>goldContext.report(),
+ onGoldFrameAudit:event=>console.log('[NABD GOLD FRAME PAPER]',JSON.stringify(event)),
  onPairedAudit:event=>console.log('[NABD PAIRED PAPER]',JSON.stringify(event))});
 import {HybridScheduler} from './hybrid-scheduler.mjs';
 import {createShadowFeedRunner} from './shadow-feed-runner.mjs';
