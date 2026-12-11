@@ -170,6 +170,7 @@ const demoHistoryIngest=createDemoHistoryIngest({
 const demoAutoBrain=createDemoAutoBrain({brains:{XAUUSD:researchBrain,BTCUSD:btcResearchBrain},
  scheduler:hybrid,enabled:process.env.NABD_TEST_AUTO_RESEARCH==='true',
  journalProvider:()=>connectedJournal,
+ goldAdvisory:at=>({calendar:officialMacro.report(at),macro:goldContext.report(at)}),
  onComparison:(ctx,primary)=>fusionRuntime.start(ctx,primary),
  onPlan:p=>{
    const broker=demoIngest.getLatest(p.symbol);
@@ -192,6 +193,7 @@ const demoAutoBrain=createDemoAutoBrain({brains:{XAUUSD:researchBrain,BTCUSD:btc
    decisionAudit.record(symbol,event);
    recordOperational('BRAIN',event.stage,symbol,event.reason);
    try { observatory.analysis(symbol,event); } catch {}
+   if(event.goldAdvisory) console.log('[NABD GOLD ADVISORY]',JSON.stringify(event.goldAdvisory));
    console.log('[NABD AUTO BRAIN]',symbol,event.stage,event.stance||'',event.reasonSummary||event.reason||'');
   }});
 const economicCalendar=createEconomicCalendarMonitor({key:process.env.NABD_TEST_TRADING_ECONOMICS_KEY,journalProvider:()=>connectedJournal});
