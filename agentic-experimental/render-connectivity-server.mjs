@@ -22,6 +22,7 @@ import {connectResearchJournal} from './research-journal-pg.mjs';
 import {createDelayedCalendarMonitor} from './delayed-consensus.mjs';
 import {liveNewsSystemStatus} from './live-news-gate.mjs';
 import {createLiveCalendarStream} from './live-calendar-stream.mjs';
+import {createPaperAnchors} from './ai-profitability.mjs';
 import {createResearchBrain} from './research-brain.mjs';
 import {demoSensorReadiness} from './mt5-demo-sensor.mjs';
 import {runSyntheticShadowSmoke} from './shadow-smoke.mjs';
@@ -146,6 +147,9 @@ function enqueuePaper(symbol,work,observation=false){
  paperDbQueue.set(symbol,next);
  void next.finally(()=>{if(paperDbQueue.get(symbol)===next)paperDbQueue.delete(symbol)});
 }
+const paperAnchors=createPaperAnchors({
+ submit:(input,done)=>enqueuePaper(input.symbol,async journal=>done(await journal.paperSave(input)))
+});
 const demoTradeIntents=createDemoTradeIntents({
  enabled:process.env.NABD_TEST_DEMO_AUTO_EXECUTION==='true',
  secret:process.env.NABD_TEST_DEMO_EXEC_HMAC_SECRET||'',
@@ -181,10 +185,10 @@ const demoAutoBrain=createDemoAutoBrain({brains:{XAUUSD:researchBrain,BTCUSD:btc
     plan:p.plan,broker});
    serializeForwardDb(p.symbol,journal=>journal.saveForward({symbol:p.symbol,
     closedBarTime:p.closedBarTime,plan:p.plan,features:p.features,broker}));
+   paperAnchors.start({...p,broker});
    enqueuePaper(p.symbol,async journal=>{
     const input={symbol:p.symbol,closedBarTime:p.closedBarTime,plan:p.plan,features:p.features,broker};
     await journal.portfolioSave(input);
-    await journal.paperSave(input);
    });
    const verdict = demoTradeIntents.consider(p);
    try { observatory.decision(p,verdict); } catch {}
@@ -361,6 +365,7 @@ const server=http.createServer(async(req,res)=>{
         observeLW(snapshot);
         forwardEvaluation.observe(snapshot);
         fusionRuntime.observe(snapshot);
+        paperAnchors.observe(snapshot);
         serializeForwardDb(symbol,journal=>journal.observeForward(snapshot));
         enqueuePaper(symbol,async journal=>{await journal.portfolioObserve(snapshot);await journal.paperObserve(snapshot);},true);
         // Independently read from the MT5 history API by a signed Demo sensor.
@@ -474,7 +479,7 @@ const server=http.createServer(async(req,res)=>{
     try{
       if(!connectedJournal?.paperReport)throw Error('NOT_CONNECTED');
       const report=await connectedJournal.paperReport();
-      res.writeHead(200,headers);res.end(JSON.stringify({status:'PAPER_RESEARCH_ONLY',...report,writeFailures:paperDbFailures,observerBusySkipped:paperObserverSkipped,observationIntervalSeconds:10}));return;
+      res.writeHead(200,headers);res.end(JSON.stringify({status:'PAPER_RESEARCH_ONLY',...report,anchor:paperAnchors.report(),writeFailures:paperDbFailures,observerBusySkipped:paperObserverSkipped,observationIntervalSeconds:10}));return;
     }catch{
       res.writeHead(503,headers);res.end(JSON.stringify({status:'PAPER_REPORT_UNAVAILABLE',executionPermission:false}));return;
     }

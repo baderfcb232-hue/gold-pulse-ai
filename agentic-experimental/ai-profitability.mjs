@@ -64,7 +64,75 @@ export function createProfitabilityStore({query,clock=()=>Math.floor(Date.now()/
    markets[symbol]={waitReview:{...waiting,policy:'V10_CHART_REVIEW',sideKnownBeforeOutcome:true},recorded:rows.length,pending:rows.filter(x=>x.state==='PENDING').length,expired:rows.filter(x=>x.state==='EXPIRED').length,scored:scored.length,directionalSamples:trades,wins,
     netR:grossProfitR-grossLossR,profitFactor:trades>=30&&grossLossR>0?grossProfitR/grossLossR:null,minimumSamples:30,wait,waitBothNegative,waitEitherPositive};
   }
-  return {version:'AI_PAPER_FIXED_HORIZON_V1',markets,retainedWindow:2000,commissionAssumedR:.05,slippageAssumedSpreadFractionPerSide:.1,spreadIncluded:true,actualBrokerProfitability:false,slTpSimulated:false,portfolioDrawdownMeasured:false,overlappingSamplesPossible:true,waitCounterfactualUsesBothDirections:true,waitCounterfactualNotTradableStrategy:true,executionPermission:false,ordersCreated:0};
+  const now=clock();
+  const totals=await query(`SELECT d.symbol,count(*)::int AS attempts,
+    count(*) FILTER(WHERE d.stance='WAIT')::int AS waits,
+    count(*) FILTER(WHERE d.stance IN ('BUY_WATCH','SELL_WATCH'))::int AS watches,
+    count(*) FILTER(WHERE d.stance IS NULL)::int AS blocked,
+    count(*) FILTER(WHERE 'AI_REQUEST_TIMEOUT'=ANY(d.reason_codes))::int AS timeouts,
+    count(p.bar_at)::int AS anchored,
+    count(*) FILTER(WHERE d.stance IS NOT NULL AND p.bar_at IS NULL)::int AS unanchored,
+    max(d.analyzed_at) AS latest
+    FROM agentic_research.shadow_analysis_decisions d
+    LEFT JOIN agentic_research.ai_paper_outcomes p ON p.symbol=d.symbol AND p.bar_at=extract(epoch FROM d.closed_bar_at)::bigint
+    WHERE d.analyzed_at>to_timestamp($1) AND d.analyzed_at<=to_timestamp($2)
+    GROUP BY d.symbol`,[now-86400,now]);
+  const last24h={through:new Date(now*1000).toISOString(),source:'PERSISTED_ANALYSES_ALL_POLICIES',
+   markets:Object.fromEntries(symbols.map(k=>[k,totals.rows.find(t=>t.symbol===k)??null]))};
+  return {version:'AI_PAPER_FIXED_HORIZON_V1',markets,last24h,retainedWindow:2000,commissionAssumedR:.05,slippageAssumedSpreadFractionPerSide:.1,spreadIncluded:true,actualBrokerProfitability:false,slTpSimulated:false,portfolioDrawdownMeasured:false,overlappingSamplesPossible:true,waitCounterfactualUsesBothDirections:true,waitCounterfactualNotTradableStrategy:true,executionPermission:false,ordersCreated:0};
  }
  return {save,observe,report};
+}
+
+// Research-only, one observation per persisted decision. A baseline never
+// backdates to a stale price or reuses an order callback. The first new quote
+// is final, even if the spread guard rejects it. No shopping for a better fill.
+export function createPaperAnchors({submit,clock=()=>Math.floor(Date.now()/1000)}){
+ const pending=new Map(),lastBars=new Map(),counts={};
+ const note=code=>{counts[code]=(counts[code]||0)+1;};
+ function expire(){
+  const now=clock();
+  for(const [symbol,p] of pending)if(now>p.deadline){
+   pending.delete(symbol);note('QUOTE_TIMEOUT');
+  }
+ }
+ function start({symbol,plan,features,closedBarTime,broker}){
+  expire();
+  const at=clock(),feed=fingerprint(broker);
+  if(!feed||!symbols.includes(symbol)||broker.symbol!==symbol||broker.accountType!=='DEMO'||
+     broker.environment!=='EXPERIMENTAL_NABD_AGENTIC'||broker.executionEnabled!==false||
+     !epoch(closedBarTime)||closedBarTime+300>at||at>=closedBarTime+600||
+     broker.candlesM5?.at(-1)?.time!==closedBarTime||!epoch(broker.timestamp)||broker.timestamp>at||
+     !plan||!['WAIT','BUY_WATCH','SELL_WATCH'].includes(plan.stance)||!positive(features?.M5?.atr14)){
+   note('INVALID_DECISION_CONTEXT');return;
+  }
+  if(closedBarTime<=(lastBars.get(symbol)||0)){note('DUPLICATE');return;}
+  if(pending.has(symbol))note('SUPERSEDED');
+  lastBars.set(symbol,closedBarTime);
+  pending.set(symbol,{at,deadline:at+15,feed,closedBarTime,last:broker.timestamp,
+    plan:{stance:plan.stance,confidence:plan.confidence,timeHorizonMinutes:plan.timeHorizonMinutes},
+    features:{M5:{atr14:features.M5.atr14}}});
+ }
+ function observe(broker){
+  expire();
+  const at=clock(),symbol=broker?.symbol,p=pending.get(symbol);
+  if(!p)return;
+  if(!verified(broker,at)||p.feed!==fingerprint(broker)||broker.candlesM5?.at(-1)?.time!==p.closedBarTime||
+     at>=p.closedBarTime+600){
+   pending.delete(symbol);note('FEED_OR_BAR_CHANGED');return;
+  }
+  if(broker.timestamp<p.at||broker.timestamp<=p.last)return;
+  pending.delete(symbol);
+  try{
+   submit({symbol,plan:p.plan,features:p.features,closedBarTime:p.closedBarTime,broker},result=>{
+    note(result?.inserted===true?'SAVED':result?.reason==='PAPER_SPREAD_LIMIT'?'PAPER_SPREAD_LIMIT':'NOT_SAVED');
+   });
+  }catch{note('SUBMIT_FAILED');}
+ }
+ function report(){
+  expire();
+  return {mode:'FIRST_NEW_SAME_FEED_QUOTE',maxWaitSeconds:15,scope:'SINCE_PROCESS_START',
+   awaiting:[...pending.keys()],counts:{...counts},executionAllowed:false};
+ }
+ return {start,observe,report};
 }

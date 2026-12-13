@@ -368,3 +368,23 @@ test('startup reads only a recent, verified timeout with no subsequent claim',{s
   assert.deepEqual(await c.journal.recentTimeouts(),[]);
  }finally{await c.close();}
 });
+
+test('24-hour durable audit distinguishes missing paper anchors from WAIT and failed calls',{skip:!url},async()=>{
+ let now=2100000000;
+ const c=await connectResearchJournal({url,clock:()=>now});
+ try{
+  const record={symbol:'BTCUSD',closedBarAt:now-300,analyzedAt:now,trigger:'M5_CLOSED',
+    status:'RESEARCH_ANALYSIS_ONLY',stance:'WAIT',confidence:.62};
+  await c.journal.saveAnalysis(record);
+  const daily=async()=> (await c.journal.paperReport()).last24h.markets.BTCUSD;
+  assert.equal((await daily()).unanchored,1);
+  await c.journal.paperSave({symbol:'BTCUSD',closedBarTime:now-300,plan:{...record,timeHorizonMinutes:30},features:{M5:{atr14:2}},
+   broker:{accountLogin:321,accountType:'DEMO',executionEnabled:false,environment:'EXPERIMENTAL_NABD_AGENTIC',
+    symbol:'BTCUSD',brokerSymbol:'BTCUSD.m',brokerServer:'Test-Demo',timestamp:now,bid:100,ask:100.1}});
+  now+=300;
+  await c.journal.saveAnalysis({...record,closedBarAt:now-300,analyzedAt:now,status:'BLOCKED',stance:null,reasonCodes:['AI_REQUEST_TIMEOUT']});
+  const v=await daily();
+  assert.equal(v.attempts,2);assert.equal(v.waits,1);assert.equal(v.timeouts,1);assert.equal(v.anchored,1);assert.equal(v.unanchored,0);
+  now+=86400;assert.equal(await daily(),null);
+ }finally{await c.close();}
+});
