@@ -45,6 +45,6 @@ test('evidence-balanced decision policy retains WATCH and WAIT without granting 
    assert.match(request.instructions,/negative permits only downward crossings/);
    return {ok:true,json:async()=>({status:'completed',output:[{content:[{type:'output_text',text:JSON.stringify(plan)}]}]})};
   }});
-  const r=await brain.analyze(ctx);assert.equal(r.plan.stance,stance);assert.equal(r.tradeAllowed,false);assert.equal(r.plan.executionPermission,false);assert.equal(r.order,null);assert.equal(brain.report().policyVersion,'V8_LW_MOMENTUM20');
+  const r=await brain.analyze(ctx);assert.equal(r.plan.stance,stance);assert.equal(r.tradeAllowed,false);assert.equal(r.plan.executionPermission,false);assert.equal(r.order,null);assert.equal(brain.report().policyVersion,'V10_CHART_REVIEW');
  }
 });

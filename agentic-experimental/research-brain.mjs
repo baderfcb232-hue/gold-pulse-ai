@@ -41,7 +41,7 @@ export function validateResearchContext(ctx,now){
  return {status:reasons.length?'BLOCKED':'RESEARCH_CONTEXT_READY',
   reasons,tradeAllowed:false,order:null};
 }
-export const DECISION_POLICY_VERSION='V9_GOLD_OFFICIAL_ADVISORY';
+export const DECISION_POLICY_VERSION='V10_CHART_REVIEW';
 const schema={
  type:'object',additionalProperties:false,
  properties:{
@@ -63,12 +63,67 @@ export function validateAnalysisPlan(plan){
     !Array.isArray(plan.evidence)||plan.evidence.some(e=>typeof e!=='string')||
     ['thesis','counterThesis','invalidation','riskNotes'].some(k=>typeof plan[k]!=='string'))
   throw Error('AI_PLAN_INVALID');
+ // A schema-valid but empty WATCH has no auditable basis.
+ if(plan.stance!=='WAIT' && (!plan.evidence.slice(0,maxEvidenceItems).some(e=>e.slice(0,maxEvidenceLength).trim())||
+    ['thesis','counterThesis','invalidation','riskNotes'].some(k=>!plan[k].slice(0,maxNarrativeLength).trim())))
+  throw Error('AI_PLAN_INVALID');
  return {stance:plan.stance,confidence:plan.confidence,thesis:plan.thesis.slice(0,maxNarrativeLength),
   counterThesis:plan.counterThesis.slice(0,maxNarrativeLength),
   evidence:plan.evidence.slice(0,maxEvidenceItems).map(item=>item.slice(0,maxEvidenceLength)),
   invalidation:plan.invalidation.slice(0,maxNarrativeLength),riskNotes:plan.riskNotes.slice(0,maxNarrativeLength),
   timeHorizonMinutes:plan.timeHorizonMinutes,
   executionPermission:false,signal:'WAIT'};
+}
+const commonInstructions=[
+  'You are NABD isolated DEMO research analyst.',
+  'Evaluate M5, M15, H1, H4 closed broker candles and the provided deterministic technicalEvidence, including EMA8/21/200, RSI14, ATR14 and prior structure only where actually available.',
+  'When fusionEvidence is present, compare its prior-channel breakouts, Bollinger mean reversion, MACD, stochastic, Supertrend, rolling VWAP and candle structure against the trend.',
+  'When fusionEvidence.sessionStructure is available, assess EMA12, Kaufman efficiency, confirmed swing breaks and retests, NY 09:30 local-clock opening range and anchored VWAP as context.',
+  'The NY clock window is not proof of an exchange holiday schedule or gold/BTC opening time.',
+  'Chandelier values are raw exit references, never active broker stops.',
+  'Relative volume at time requires comparable prior sessions, and daily volatility levels require verified daily OHLC; null is unavailable, not a negative signal.',
+  'Do not equate swing OHLC proxies with order flow.',
+  'Treat these as advisory observations, not independent votes or execution rules; null means unavailable.',
+  'Rolling VWAP is a closed-bar typical-price approximation, and BROKER_TICK_ACTIVITY_PROXY is quote activity, not actual traded volume.',
+  'When fusionEvidence.selective is available, treat its V2 historical hypotheses as weak, unvalidated context, not entry or exit rules.',
+  'Prefer assessing trend pullbacks for gold and trend-aligned Bollinger reentry for BTC only when present in actual closed bars.',
+  'V4 automatic regime entry and adaptive stop/partial trailing failed to establish benefit in replay; do not recommend them as proven.',
+  'When fusionEvidence.adaptive is available, assess its market regime as unvalidated research evidence, not a trade instruction.',
+  'A breakout candidate is not confirmation; prefer evidence of a retest, consider rejected highs/lows, and identify volatility expansion or conflicting regimes.',
+  'OHLC sweep proxies cannot prove actual liquidity.',
+  'Explain conflicts and cite actual evidence.',
+  'Do not invent missing indicators or infer upcoming economic news.',
+  'Compare trend vs reversal, support/resistance, spread, counter-thesis and invalidation.',
+  'Assess both bullish and bearish hypotheses using actual values and the intended 1-60 minute horizon.',
+  'Distinguish directional bias from a timely, actionable setup; a trend alone or an oversold/overbought reading is not an entry.',
+  'Distinguish a temporary countertrend pullback from a genuine unresolved conflict; if a conflict materially undermines the proposed setup, choose WAIT.',
+  'Do not automatically treat a missing optional indicator or unavailable live news as proof against a purely technical hypothesis, but disclose the limitation and never infer news.',
+  'If there is insufficient verified history, poor spread, a material unresolved conflict or weak evidence, choose WAIT.',
+  'For every WAIT identify the specific missing confirmation and what observable closed-bar change would justify reassessment, in riskNotes.',
+  'For a WATCH identify the specific observed setup, opposing evidence, an objective invalidation condition, and why the horizon fits.',
+  'Confidence is subjective evidence strength, not a calibrated win probability; do not inflate it to overcome downstream risk controls.',
+  'Do not target any trade frequency.',
+  'State precise evidence limitations.',
+  'This is research only: no orders, lot sizing, execution permissions, claims of guaranteed outcomes or profits.',
+  'Start with a fresh assessment of the current closed candles. When chartReview is present, compare what changed since the previous recorded review. A past view expires and carries no vote.',
+  'Use chartReview.structure to check for a prior break that held, failed or was retested. Explain the most material conflict and a falsifiable next closed-bar condition. Never infer a continuation from timeframe alignment alone.',
+  'Treat a null technical blocker as only the absence of a mechanical objection. Neither this flag nor a setup is evidence of profitability.',
+  'Keep each narrative to one concise sentence. Start riskNotes with a specific observable reassessment condition. Cite up to four short factual evidence items.'
+].join(' ');
+const goldInstructions='When fusionEvidence.larryWilliams is available, treat the bidirectional daily momentum breakout as a fixed research hypothesis: positive 20-session momentum permits only upward crossings, negative permits only downward crossings; use the prior daily range and session open, never future daily OHLC. No candidate is an order or proof of profit. Do not treat unavailable D1 as evidence against another technical hypothesis. For goldOfficialContext, a BLS schedule is timing only, not a release or surprise even after scheduled time. A Fed publication timestamp confirms publication only, not the rate decision, surprise, or direction; do not infer any of them. FRED dollar and real-yield data are dated daily references, not live observations. If a reference is unavailable or dates are mismatched, do not invent or combine it. Mention whether official context is missing, daily-only, or highlights scheduled event risk in riskNotes. Never make a directional WATCH from this advisory context alone. ';
+const btcInstructions=' Return concise JSON: one sentence each for thesis, counter-thesis, invalidation and risk notes; at most four short factual evidence entries. Treat btcIntradayContext as optional evidence only. Its rolling H1 volatility is not verified daily session OHLC. Its relative M5 activity is broker tick activity unless labeled real volume; never call it market-wide traded volume. A missing volume or daily measure alone does not invalidate a price-confirmed setup. When waiting, give the primary price-structure, trend or execution concern where present, and keep the specific trigger for reassessment. Do not omit any required fields.' +
+  ' Exclude gold-specific daily rules and official macro commentary. Evaluate trade timing on the supplied intraday chart. Never cite missing daily data as a reason to wait or compare activity to prior sessions without session data.';
+
+function modelInput(ctx) {
+ // Suppressed historical strategies have no vote. Retain the original evidence
+ // for the journal, and keep the comparison arm free of FUSION-only fields.
+ const input=structuredClone(ctx);
+ if(input.fusionEvidence?.adaptive?.candidateSuppressed)delete input.fusionEvidence.adaptive.candidate;
+ if(input.symbol==='BTCUSD'){
+  delete input.goldOfficialContext;
+  if(input.fusionEvidence)delete input.fusionEvidence.larryWilliams;
+ }else delete input.btcIntradayContext;
+ return JSON.stringify(input);
 }
 export function createResearchBrain({key,model='gpt-4.1-mini',fetcher=fetch,clock=()=>Math.floor(Date.now()/1000)}={}){
  let lastResult=null,lastError=null,lastAttempt=null,runs=0,blocked=0,busy=false;
@@ -82,8 +137,8 @@ export function createResearchBrain({key,model='gpt-4.1-mini',fetcher=fetch,cloc
    const response=await fetcher('https://api.openai.com/v1/responses',{
     method:'POST',headers:{authorization:'Bearer '+key,'content-type':'application/json'},
     body:JSON.stringify({model,store:false,max_output_tokens:ctx.symbol==='BTCUSD'?1400:900,
-     instructions:'You are NABD isolated DEMO research analyst. Evaluate M5, M15, H1, H4 closed broker candles and the provided deterministic technicalEvidence, including EMA8/21/200, RSI14, ATR14 and prior structure only where actually available. When fusionEvidence is present, compare its prior-channel breakouts, Bollinger mean reversion, MACD, stochastic, Supertrend, rolling VWAP and candle structure against the trend. When fusionEvidence.sessionStructure is available, assess EMA12, Kaufman efficiency, confirmed swing breaks and retests, NY 09:30 local-clock opening range and anchored VWAP as context. The NY clock window is not proof of an exchange holiday schedule or gold/BTC opening time. Chandelier values are raw exit references, never active broker stops. Relative volume at time requires comparable prior sessions, and daily volatility levels require verified daily OHLC; null is unavailable, not a negative signal. Do not equate swing OHLC proxies with order flow. When fusionEvidence.larryWilliams is available, treat the bidirectional daily momentum breakout as a fixed research hypothesis: positive 20-session momentum permits only upward crossings, negative permits only downward crossings; use the prior daily range and session open, never future daily OHLC. No candidate is an order or proof of profit. Do not treat unavailable D1 as evidence against another technical hypothesis. Treat these as advisory observations, not independent votes or execution rules; null means unavailable. Rolling VWAP is a closed-bar typical-price approximation, and BROKER_TICK_ACTIVITY_PROXY is quote activity, not actual traded volume. When fusionEvidence.selective is available, treat its V2 historical hypotheses as weak, unvalidated context, not entry or exit rules. Prefer assessing trend pullbacks for gold and trend-aligned Bollinger reentry for BTC only when present in actual closed bars. V4 automatic regime entry and adaptive stop/partial trailing failed to establish benefit in replay; do not recommend them as proven. When fusionEvidence.adaptive is available, assess its market regime and candidate strategy as unvalidated research evidence, not a trade instruction. A breakout candidate is not confirmation; prefer evidence of a retest, consider rejected highs/lows, and identify volatility expansion or conflicting regimes. OHLC sweep proxies cannot prove actual liquidity. Explain conflicts and cite actual evidence. Do not invent missing indicators or infer upcoming economic news. For goldOfficialContext, a BLS schedule is timing only, not a release or surprise even after scheduled time. A Fed publication timestamp confirms publication only, not the rate decision, surprise, or direction; do not infer any of them. FRED dollar and real-yield data are dated daily references, not live observations. If a reference is unavailable or dates are mismatched, do not invent or combine it. Mention whether official context is missing, daily-only, or highlights scheduled event risk in riskNotes. Never make a directional WATCH from this advisory context alone. Compare trend vs reversal, support/resistance, spread, counter-thesis and invalidation. Assess both bullish and bearish hypotheses using actual values and the intended 1-60 minute horizon. Distinguish directional bias from a timely, actionable setup; a trend alone or an oversold/overbought reading is not an entry. Distinguish a temporary countertrend pullback from a genuine unresolved conflict; if a conflict materially undermines the proposed setup, choose WAIT. Do not automatically treat a missing optional indicator or unavailable live news as proof against a purely technical hypothesis, but disclose the limitation and never infer news. If there is insufficient verified history, poor spread, a material unresolved conflict or weak evidence, choose WAIT. For every WAIT identify the specific missing confirmation and what observable closed-bar change would justify reassessment, in riskNotes. For a WATCH identify the specific observed setup, opposing evidence, an objective invalidation condition, and why the horizon fits. Confidence is subjective evidence strength, not a calibrated win probability; do not inflate it to overcome downstream risk controls. Do not target any trade frequency. State precise evidence limitations. This is research only: no orders, lot sizing, execution permissions, claims of guaranteed outcomes or profits.'+(ctx.symbol==='BTCUSD'?' Return concise JSON: one sentence each for thesis, counter-thesis, invalidation and risk notes; at most four short factual evidence entries. Treat btcIntradayContext as optional evidence only. Its rolling H1 volatility is not verified daily session OHLC. Its relative M5 activity is broker tick activity unless labeled real volume; never call it market-wide traded volume. A missing volume or daily measure alone does not invalidate a price-confirmed setup. When waiting, give the primary price-structure, trend or execution concern where present, and keep the specific trigger for reassessment. Do not omit any required fields.':''),
-     input:JSON.stringify(ctx),
+     instructions:commonInstructions+' '+(ctx.symbol==='BTCUSD'?btcInstructions:goldInstructions),
+     input:modelInput(ctx),
      text:{format:{type:'json_schema',name:'isolated_nabd_research_plan',strict:true,schema}}}),
     // Allow bounded provider latency; the independent intent gate still revalidates broker quote and bar.
     signal:AbortSignal.timeout(40000)

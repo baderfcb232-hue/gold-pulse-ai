@@ -328,3 +328,27 @@ test('current AI policy persists authenticated-shape decisions for both markets 
   await assert.rejects(c.journal.saveAnalysis({...bad,researchEvidence:{version:'FUSION_STYLE_EVIDENCE_V5',regime:'CONFLICT',candidate:'WAIT',lwPolicy:LW_POLICY,lwStatus:'unsafe',lwCandidate:null}}),/INVALID_LW_RESEARCH_METADATA/);
  }finally{await c.close();}
 });
+
+test('WAIT review uses only the recorded direction even when the opposite side would win',{skip:!url},async()=>{
+ let t=1970020200;
+ const c=await connectResearchJournal({url,clock:()=>t});
+ const snap=(bid)=>({symbol:'BTCUSD',accountType:'DEMO',executionEnabled:false,environment:'EXPERIMENTAL_NABD_AGENTIC',
+   brokerServer:'Test-Demo',brokerSymbol:'BTCUSD.m',accountLogin:711,timestamp:t,bid,ask:bid+.2});
+ const plan={stance:'WAIT',confidence:.6,timeHorizonMinutes:1},features={M5:{atr14:2}};
+ try{
+  for(const higher of ['UP','DOWN']){
+   const chart={short:'UP',higher,structure:'INSIDE_RANGE',blocker:higher==='UP'?null:'TREND_CONFLICT',accountLogin:711};
+   const researchEvidence={version:'FUSION_STYLE_EVIDENCE_V5',regime:'CONFLICT',candidate:'WAIT',chart};
+   const decision={symbol:'BTCUSD',closedBarAt:t-300,analyzedAt:t,trigger:'M5_CLOSED',status:'RESEARCH_ANALYSIS_ONLY',
+    plan,stance:'WAIT',confidence:.6,researchEvidence,decisionPolicyVersion:DECISION_POLICY_VERSION};
+   assert.equal((await c.journal.saveAnalysis(decision)).inserted,true);
+   const rows=await c.journal.viewDecisions('BTCUSD-'+(t-300));
+   assert.equal(rows.find(x=>Number(x.bar)===t-300).plan_summary.researchEvidence.chart.accountLogin,undefined);
+   assert.equal((await c.journal.paperSave({symbol:'BTCUSD',closedBarTime:t-300,features,plan,broker:snap(100)})).inserted,true);
+   t+=60;await c.journal.paperObserve(snap(98));t+=240;
+  }
+  const v=(await c.journal.paperReport()).markets.BTCUSD.waitReview;
+  assert.equal(v.shortFrames.samples,2);assert.equal(v.fourFrames.samples,1);
+  assert.equal(v.shortFrames.wins,0);assert.ok(v.fourFrames.netR<0);assert.equal(v.fourFrames.winRate,null);
+ }finally{await c.close();}
+});

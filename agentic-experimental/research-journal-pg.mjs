@@ -1,6 +1,7 @@
 // Disabled-by-default isolated Postgres journal adapter.
 import {readFile} from 'node:fs/promises';
 import {createLWStore,LW_POLICY} from './lw-momentum20.mjs';
+import {chartAudit} from './chart-review.mjs';
 import {DECISION_POLICY_VERSION} from './research-brain.mjs';
 import {createGoldH4Store} from './gold-h4-research.mjs';
 import {createPortfolioStore} from './paper-portfolio.mjs';
@@ -96,7 +97,7 @@ export function createResearchJournal({query,clock,expectedDatabase=ISOLATED_DB_
    timeHorizonMinutes:Number.isSafeInteger(plan.timeHorizonMinutes)?plan.timeHorizonMinutes:null
   }:{};
   if(decisionPolicyVersion!==null){
-   if(!['V6_EVIDENCE_BALANCED','V7_SESSION_STRUCTURE',DECISION_POLICY_VERSION].includes(decisionPolicyVersion))throw Error('INVALID_DECISION_POLICY_VERSION');
+   if(!['V6_EVIDENCE_BALANCED','V7_SESSION_STRUCTURE','V8_LW_MOMENTUM20','V9_GOLD_OFFICIAL_ADVISORY',DECISION_POLICY_VERSION].includes(decisionPolicyVersion))throw Error('INVALID_DECISION_POLICY_VERSION');
    summary.decisionPolicyVersion=decisionPolicyVersion;
   }
   if(critic){
@@ -112,6 +113,21 @@ export function createResearchJournal({query,clock,expectedDatabase=ISOLATED_DB_
     !['WAIT','BREAKOUT_RETEST','TREND_PULLBACK_RESEARCH','RANGE_REJECTION_RESEARCH'].includes(candidate))
     throw Error('INVALID_RESEARCH_EVIDENCE_METADATA');
    summary.researchEvidence={version,regime,candidate};
+   if(researchEvidence.chart)summary.researchEvidence.chart=chartAudit(researchEvidence.chart);
+   // Preserve bounded advisory availability without copying provider payloads.
+   if(researchEvidence.btcContext && symbol==='BTCUSD'){
+    const {activity,activitySource,volatility}=researchEvidence.btcContext;
+    if(['AVAILABLE','NO_CONSISTENT_BROKER_VOLUME','M5_WINDOW_UNAVAILABLE'].includes(activity)&&
+       [null,'BROKER_REPORTED_REAL_VOLUME','BROKER_TICK_ACTIVITY_PROXY'].includes(activitySource)&&
+       ['AVAILABLE','H1_WINDOW_UNAVAILABLE'].includes(volatility))
+      summary.researchEvidence.btcContext={activity,activitySource,volatility};
+   }
+   if(researchEvidence.goldAdvisory && symbol==='XAUUSD'){
+    const {bls,fedPublished,usdDaily,realYieldDaily}=researchEvidence.goldAdvisory;
+    if(['SCHEDULED_EVENT_WINDOW','NO_NEARBY_TRACKED_EVENT','UNVERIFIED'].includes(bls)&&
+       [fedPublished,usdDaily,realYieldDaily].every(x=>typeof x==='boolean'))
+      summary.researchEvidence.goldAdvisory={bls,fedPublished,usdDaily,realYieldDaily,liveNews:false};
+   }
    const {lwPolicy,lwStatus,lwCandidate}=researchEvidence;
    if(lwPolicy!==undefined||lwStatus!==undefined||lwCandidate!==undefined){
     const statuses=['GOLD_RESEARCH_ONLY','WAITING_VERIFIED_BROKER_D1','WAITING_CLOSED_M5','WAITING_CONTIGUOUS_SESSION_M5','D1_M5_OPEN_MISMATCH','INVALID_PREVIOUS_RANGE','INVALID_PROJECTED_LEVELS','NO_ALIGNED_CROSS','OBSERVED_CANDIDATE','CANDIDATE_QUOTE_BLOCKED'];

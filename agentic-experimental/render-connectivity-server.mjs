@@ -168,6 +168,7 @@ const demoHistoryIngest=createDemoHistoryIngest({
  matchHistory:(deals,broker)=>demoTradeIntents.observeBrokerHistory(deals,broker)
 });
 const demoAutoBrain=createDemoAutoBrain({brains:{XAUUSD:researchBrain,BTCUSD:btcResearchBrain},
+ latestSnapshot:symbol=>demoIngest.getLatest(symbol),
  scheduler:hybrid,enabled:process.env.NABD_TEST_AUTO_RESEARCH==='true',
  journalProvider:()=>connectedJournal,
  goldAdvisory:at=>({calendar:officialMacro.report(at),macro:goldContext.report(at)}),
@@ -237,7 +238,7 @@ const server=http.createServer(async(req,res)=>{
     try {
       const view=await observatory.read({requested:url.searchParams.get('cycle'),journal:connectedJournal,
         trade:demoTradeIntents.report(),sensor:demoIngest.report(),active:demoAutoBrain.report().active});
-      res.writeHead(200,headers);res.end(JSON.stringify(view));
+      res.writeHead(200,headers);res.end(JSON.stringify({...view,chartWatch:demoAutoBrain.report().chartWatch}));
     } catch {
       res.writeHead(503,headers);res.end(JSON.stringify({error:'TELEMETRY_UNAVAILABLE'}));
     }
@@ -534,6 +535,8 @@ server.listen(port,'0.0.0.0',()=>{console.log('[NABD AGENTIC TEST] ready on port
         feed:m?.status||'NO_VALID_SNAPSHOT_SINCE_START',quoteAgeSeconds:m?.quoteAgeSeconds??null,
         input:sensor.marketInput[symbol]||null,lastInvalid:sensor.lastInvalidSnapshot?.symbol===symbol?sensor.lastInvalidSnapshot.reasons:[],
         lastDeepAt:d?.lastDeepAt||null,lastDeepReason:d?.lastDeepReason||null,depth:d?.depth||null,lastDeepDepth:d?.lastDeepDepth||null,analysisStage:brain.lastBySymbol[symbol]?.stage||null,analysisReason:brain.lastBySymbol[symbol]?.reason||null,
+        chartState:brain.chartWatch[symbol].status,reviewedBars:brain.chartWatch[symbol].reviewedBars,
+        structure:brain.chartWatch[symbol].current?.structure||null,technicalBlocker:brain.chartWatch[symbol].current?.blocker||null,
         schedulingEvidence:d?.lastSchedulingEvidence||null,decision:brain.lastBySymbol[symbol]?.stance||null,
         executorReason:trade.lastBySymbol[symbol]?.reason||null
       }));

@@ -1,6 +1,7 @@
 // NABD isolated DEMO order intents. Broker execution happens ONLY inside a separate
 // opt-in DEMO MT5 EA after independent broker/account/lot/stop/drawdown guards.
 // No imports from production, no LIVE order route, and no order credentials.
+import {technicalBlock} from './chart-review.mjs';
 import {createHmac,timingSafeEqual,createHash} from 'node:crypto';
 const finite=x=>typeof x==='number'&&Number.isFinite(x);
 const round=x=>Number(x.toFixed(8));
@@ -38,7 +39,7 @@ export function createDemoTradeIntents({
   if(!['XAUUSD','BTCUSD'].includes(symbol))return deny(symbol,'UNVERIFIED_BROKER');
   if(!plan||!['BUY_WATCH','SELL_WATCH'].includes(plan.stance))
    return deny(symbol,'NO_AI_WATCH');
-  if(!finite(plan.confidence)||plan.confidence<0.82)return deny(symbol,'LOW_CONFIDENCE');
+  if(!finite(plan.confidence)||plan.confidence>1||plan.confidence<0.82)return deny(symbol,'LOW_CONFIDENCE');
   const n=clock(),s=quoteProvider(symbol);
   if(!s||s.accountType!=='DEMO'||s.environment!=='EXPERIMENTAL_NABD_AGENTIC'||
     !s.brokerServer?.toLowerCase().includes('demo')||
@@ -58,18 +59,9 @@ export function createDemoTradeIntents({
      s.candlesM5?.at(-1)?.time!==closedBarTime)
    return deny(symbol,'HISTORY_NOT_VERIFIED');
   const buy=plan.stance==='BUY_WATCH',trend=buy?'UP':'DOWN';
-  if(['M5','M15','H1','H4'].some(tf=>f[tf].emaDirection!==trend)||
-    !finite(f.M5.ema200)||
-    (buy?f.M5.lastClose<=f.M5.ema200:f.M5.lastClose>=f.M5.ema200))
-   return deny(symbol,'TREND_CONFLICT');
-  const rsi=f.M5.rsi14;
-  if(!finite(rsi)||(buy?(rsi<52||rsi>70):(rsi<30||rsi>48)))
-   return deny(symbol,'RSI_UNFAVORABLE');
-  const atr=f.M5.atr14;
-  if(!finite(atr)||atr<=0)return deny(symbol,'ATR_MISSING');
-  const spread=s.ask-s.bid,limit=symbol==='BTCUSD'?80:2.5;
-  if(spread<=0||spread>limit||spread>atr*0.25)
-   return deny(symbol,'SPREAD_LIMIT');
+  const atr=f.M5.atr14,spread=s.ask-s.bid,limit=symbol==='BTCUSD'?80:2.5;
+  const technicalReason=technicalBlock(f,trend,spread,limit);
+  if(technicalReason)return deny(symbol,technicalReason);
   if(!Number.isSafeInteger(closedBarTime)||closedBarTime+300>n||
     n-closedBarTime>750)return deny(symbol,'HISTORY_NOT_VERIFIED');
   const id=symbol+'-'+closedBarTime;
@@ -84,7 +76,9 @@ export function createDemoTradeIntents({
   if(stop<=0||target<=0||(!buy&&(target>=entry||stop<=entry))||
     (buy&&(stop>=entry||target<=entry)))
    return deny(symbol,'UNSAFE_LEVELS');
-  const intent={id,symbol,side:buy?'BUY':'SELL',bar:closedBarTime,
+  // Internal only: bind the pending item to the feed that priced it. Never
+  // include these identifiers in public status or the signed intent wire.
+  const intent={id,symbol,account:s.accountLogin,server:s.brokerServer,instrument:s.brokerSymbol,side:buy?'BUY':'SELL',bar:closedBarTime,
    issued:n,expires:n+20,entry:round(entry),stop,target,
    riskPct:0.4,spreadLimit:limit,atr:round(atr),
    maxPositions:openPosition[symbol]};
@@ -103,11 +97,18 @@ export function createDemoTradeIntents({
    const n=clock(),fresh=quoteProvider(symbol);
    // An executor on a different DEMO broker must never receive an order,
    // even when it knows the test key and has similar quote prices.
-   if(!fresh||fresh.brokerServer!==brokerServer||
+   if(!fresh||fresh.accountType!=='DEMO'||fresh.environment!=='EXPERIMENTAL_NABD_AGENTIC'||
+      fresh.accountLogin!==p.account||fresh.brokerServer!==p.server||fresh.brokerSymbol!==p.instrument||
+      fresh.brokerServer!==brokerServer||
       fresh.brokerSymbol!==brokerSymbols?.[symbol]){
      brokerFeedMismatch++;audit(symbol,'BLOCKED','BROKER_FEED_IDENTITY_MISMATCH');continue;
    }
-   if(p.expires<n||fresh.timestamp>n||n-fresh.timestamp>6||
+   const spread=fresh.ask-fresh.bid;
+   if(fresh.candlesM5?.at(-1)?.time!==p.bar||!finite(fresh.ask)||!finite(fresh.bid)||
+      spread<=0||spread>Math.min(p.spreadLimit,p.atr*.25)){
+    audit(symbol,'BLOCKED','MARKET_CHANGED_BEFORE_DELIVERY');continue;
+   }
+   if(p.expires<n||!Number.isSafeInteger(fresh.timestamp)||fresh.timestamp>n||n-fresh.timestamp>6||
       Math.abs((p.side==='BUY'?fresh.ask:fresh.bid)-p.entry)>Math.max(p.atr*0.25,0.01)){
     audit(symbol,'EXPIRED_OR_PRICE_MOVED');continue;
    }

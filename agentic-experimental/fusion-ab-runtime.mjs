@@ -9,26 +9,60 @@ export function createFusionRuntime({enabled=false,brains={},clock=()=>Math.floo
  let day=null,used=0,attempted=0,paired=0,failed=0,expired=0;
  const log=(symbol,event)=>{try{onEvent(symbol,event)}catch{}};
  const fresh=(s,symbol,t)=>s?.symbol===symbol&&s.accountType==='DEMO'&&s.environment==='EXPERIMENTAL_NABD_AGENTIC'&&typeof s.brokerServer==='string'&&s.brokerServer.toLowerCase().includes('demo')&&!s.brokerServer.toLowerCase().includes('synthetic')&&Number.isSafeInteger(s.timestamp)&&s.timestamp<=t&&t-s.timestamp<=2&&Number.isFinite(s.bid)&&Number.isFinite(s.ask)&&s.bid>0&&s.ask>s.bid;
+ // Wait only for a fresh signed anchor after both answers. A delayed tick
+ // can rescue a comparison, never an order or a second model request.
+ const anchors=new Map(),failureCounts={};
+ function sameFeed(a,b) {
+  return a && b && a.executionEnabled===false && b.executionEnabled===false &&
+    a.symbol===b.symbol && Number.isSafeInteger(a.accountLogin) && a.accountLogin>0 &&
+    a.accountLogin===b.accountLogin && a.brokerSymbol && a.brokerSymbol===b.brokerSymbol &&
+    a.brokerServer===b.brokerServer;
+ }
+ function anchor(symbol,start,ready){
+  return new Promise(resolve=>{
+   const timer=setTimeout(()=>finish(null),15000);
+   timer.unref?.();
+   function finish(q) { clearTimeout(timer);anchors.delete(symbol);resolve(q); }
+   function check(q) {
+    const now=clock();
+    if(now-ready>15) return finish(null);
+    if(!fresh(q,symbol,now)||q.timestamp<ready)return;
+    finish(sameFeed(start,q)?q:null);
+   }
+   anchors.set(symbol,check);
+   check(quoteProvider(symbol));
+  });
+ }
  function start(ctx,primary){
   const t=clock(),symbol=ctx?.symbol,d=Math.floor(t/86400);
   if(!enabled||!symbols.includes(symbol)||!ctx.fusionEvidence||ctx.feedType!=='MT5_DEMO_BROKER'||ctx.accountType!=='DEMO'||!ctx.candlesVerified||!ctx.multiTimeframeVerified||!Number.isSafeInteger(ctx.observedAt)||ctx.observedAt>t||t-ctx.observedAt>5||!brains[symbol]||busy.has(symbol))return false;
   if(storeProvider){
-   const store=storeProvider();if(!store)return false;
-   busy.add(symbol);
+   const store=storeProvider(),initial=quoteProvider(symbol);
+   if(!store||!fresh(initial,symbol,t)||initial.executionEnabled!==false||
+     !Number.isSafeInteger(initial.accountLogin)||initial.accountLogin<=0||
+     !initial.brokerSymbol||initial.timestamp!==ctx.observedAt)return false;
    const base=structuredClone(ctx);delete base.fusionEvidence;
-   // Observe rejection even if the database reservation is delayed.
    const safePrimary=Promise.resolve(primary).then(value=>({ok:true,value}),()=>({ok:false}));
+   busy.add(symbol);
    void (async()=>{
     let reserved=false;
+    const fail=async reason=>{
+     failureCounts[reason]=(failureCounts[reason]||0)+1;
+     log(symbol,reason);
+     await store.fail({symbol,at:t});
+    };
     try{
      reserved=await store.reserve({symbol,at:t,maxPerDay,intervalSeconds});if(!reserved)return;
-     if(clock()-ctx.observedAt>5){await store.fail({symbol,at:t});return;}
-     const [a,b]=await Promise.all([Promise.resolve().then(()=>brains[symbol].analyze(base)),safePrimary]);
-     const at=clock(),q=quoteProvider(symbol);
-     if(!good(a)||!b.ok||!good(b.value)||!fresh(q,symbol,at)){await store.fail({symbol,at:t});log(symbol,'PAIR_FAILED');return;}
-     const saved=await store.save({symbol,at:t,observedAt:at,baseline:a.plan,fusion:b.value.plan,quote:q});
-     if(saved)log(symbol,'PAIR_RECORDED');else await store.fail({symbol,at:t});
-    }catch{storageFailures++;if(reserved)try{await store.fail({symbol,at:t});}catch{};log(symbol,'PAIR_FAILED');}
+     if(clock()-ctx.observedAt>5){await fail('PAIR_CONTEXT_STALE');return;}
+     const [a,b]=await Promise.all([Promise.resolve().then(()=>brains[symbol].analyze(base)).catch(()=>null),safePrimary]);
+     if(!good(a)||!b.ok||!good(b.value)){
+      await fail(!good(a)?'PAIR_BASELINE_FAILED':'PAIR_PRIMARY_FAILED');return;
+     }
+     const q=await anchor(symbol,initial,clock());
+     if(!q){await fail('PAIR_NO_FRESH_ANCHOR');return;}
+     const saved=await store.save({symbol,at:t,observedAt:clock(),baseline:a.plan,fusion:b.value.plan,quote:q});
+     if(saved)log(symbol,'PAIR_RECORDED');else await fail('PAIR_WRITE_CONFLICT');
+    }catch{storageFailures++;if(reserved)try{await store.fail({symbol,at:t});}catch{}log(symbol,'PAIR_STORAGE_FAILED');}
     finally{busy.delete(symbol);}
    })();return true;
   }
@@ -48,6 +82,7 @@ export function createFusionRuntime({enabled=false,brains={},clock=()=>Math.floo
   return true;
  }
  function observe(q){
+  anchors.get(q?.symbol)?.(q);
   const t=clock();
   if(storeProvider){
    const store=storeProvider();if(!enabled||!store||!fresh(q,q?.symbol,t)||!symbols.includes(q.symbol)||t-(lastObserve[q.symbol]??-Infinity)<10)return;
@@ -65,7 +100,7 @@ export function createFusionRuntime({enabled=false,brains={},clock=()=>Math.floo
  async function durableReport(){
   const store=storeProvider?.();
   if(!store)return {status:'WAITING_ISOLATED_DATABASE',enabled,storageFailures,executionAllowed:false,ordersCreated:0};
-  try{return {...await store.report(),status:enabled?'SAMPLING_ENABLED':'DISABLED',enabled,maxPerDay,intervalSeconds,storageFailures};}
+  try{return {...await store.report(),waitingForAnchor:[...anchors.keys()],failureCountsSinceStart:{...failureCounts},status:enabled?'SAMPLING_ENABLED':'DISABLED',enabled,maxPerDay,intervalSeconds,storageFailures};}
   catch{return {status:'DATABASE_REPORT_FAILED',enabled,storageFailures,executionAllowed:false,ordersCreated:0};}
  }
  function report(){return {status:enabled?'SAMPLING_ENABLED':'DISABLED',enabled,maxPerDay,intervalSeconds,usedToday:day===Math.floor(clock()/86400)?used:0,attempted,paired,failed,expired,pending:pending.size,scored:rows.length,retention:'IN_MEMORY_RESETS_ON_RESTART',budgetScope:'PER_PROCESS_UTC_DAY',...scoreFusionPairs(rows),ordersCreated:0,liveTradingEnabled:false};}

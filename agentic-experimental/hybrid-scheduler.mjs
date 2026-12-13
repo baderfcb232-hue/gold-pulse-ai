@@ -7,7 +7,7 @@ export class HybridScheduler {
     this.diagnostics={};
     this.day=null;this.total=0;this.counts={};this.state=new Map();
   }
-  consider({symbol,now,quote,bars,news=[],atrM5}={}) {
+  consider({symbol,now,quote,bars,news=[],atrM5,chart}={}) {
     const stop=(reason)=>{if(['XAUUSD','BTCUSD'].includes(symbol)&&Number.isSafeInteger(now)&&now>0)this.diagnostics[symbol]={reason,at:now};return {callAI:false,reason};};
     if(!['XAUUSD','BTCUSD'].includes(symbol))return stop('UNSUPPORTED_SYMBOL');
     if(!Number.isSafeInteger(now)||now<=0)return stop('INVALID_TIME');
@@ -28,6 +28,7 @@ export class HybridScheduler {
     if(day!==this.day){this.day=day;this.total=0;this.counts={};}
     const prior=this.state.get(symbol)||{};
     const last=bars.M5.at(-1),m5=last.time;
+    if (prior.m5!=null && m5<prior.m5) return stop('REGRESSED_M5');
     const freshM5=prior.m5!==m5;
     const verified=news.filter(n=>n&&typeof n.id==='string'&&n.id.length<=128&&
       Number.isSafeInteger(n.publishedAt)&&n.publishedAt<=now&&now-n.publishedAt<=600&&
@@ -62,6 +63,12 @@ export class HybridScheduler {
       const slotEnd=dayStart+Math.ceil((slot+1)*86400/this.slotsPerSymbol);
       const fallback=now>=slotEnd-Math.min(600,Math.floor(86400/this.slotsPerSymbol/3));
       schedulingEvidence=event?'VERIFIED_NEWS':channel?'CHANNEL_BREAK':impulse?'VOLATILITY_IMPULSE':rejection?'CHANNEL_REJECTION':fallback?'LATE_SLOT_REVIEW':null;
+      // Offline challenger only. No chart argument is supplied to the active scheduler.
+      if(chart && !event){
+        if(chart.priority) schedulingEvidence='STRUCTURE_REVIEW';
+        else if(chart.blocker || chart.structure==='M5_GAP' || chart.structure.startsWith('FAILED_'))
+          schedulingEvidence=fallback?'LATE_SLOT_REVIEW':null;
+      }
       if(!schedulingEvidence)return stop('WAITING_OPPORTUNITY_OR_SLOT_FALLBACK');
     }
     if(this.total>=this.config.dailyLimit||(this.counts[symbol]||0)>=this.config.perSymbolLimit)

@@ -375,3 +375,18 @@ test('heartbeat verifies authentication, time, both symbols and account even wit
  assert.equal(d.report().executorRegistered,false);
  assert.equal(create({quoteProvider:()=>null}).heartbeat(hb()).status,'HEARTBEAT_WAITING_SENSOR');
 });
+
+test('queued proposal cannot migrate to a different account, new candle or wider spread',()=>{
+ for(const change of [{accountLogin:9999},{ask:100.7},{bid:NaN},{candlesM5:[{time:now}]},{environment:'OTHER'}]){
+  let changed=false;
+  const d=create({quoteProvider:s=>({...full(s),...(changed?change:{})})});
+  assert.equal(d.consider(proposal).created,true);
+  changed=true;
+  const request=signed({...JSON.parse(pull.body),accountLogin:change.accountLogin||1234567});
+  assert.equal(d.pull(request).wire,null);
+  assert.equal(d.report().delivered,0);
+  assert.equal(d.report().lastBySymbol.XAUUSD.state,'BLOCKED');
+  assert.equal(JSON.stringify(d.report()).includes('1234567'),false);
+ }
+ assert.equal(create().consider({...proposal,plan:{...watch,confidence:1.1}}).created,false);
+});

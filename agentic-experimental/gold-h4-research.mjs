@@ -7,7 +7,7 @@ const epoch=x=>Number.isSafeInteger(x)&&x>0;
 const identity=q=>typeof q.brokerServer==='string'&&q.brokerServer.toLowerCase().includes('demo')&&!q.brokerServer.toLowerCase().includes('synthetic')&&typeof q.brokerSymbol==='string'&&q.brokerSymbol.length>0&&epoch(q.accountLogin)?createHash('sha256').update(JSON.stringify([q.brokerServer,q.brokerSymbol,q.accountLogin])).digest('hex'):null;
 function valid(q,now){return q?.environment==='EXPERIMENTAL_NABD_AGENTIC'&&q.accountType==='DEMO'&&q.executionEnabled===false&&q.symbol==='XAUUSD'&&epoch(q.timestamp)&&q.timestamp<=now&&now-q.timestamp<=5&&pos(q.bid)&&pos(q.ask)&&q.ask>q.bid&&identity(q);}
 export function h4Setup(bars,now){
- if(!Array.isArray(bars)||bars.length<21||bars.length>60||!epoch(now))return null;
+ if(!Array.isArray(bars)||bars.length<21||bars.length>240||!epoch(now))return null;
  if(bars.some((b,i)=>!b||!epoch(b.time)||b.time+14400>now||![b.open,b.high,b.low,b.close].every(pos)||b.high<Math.max(b.open,b.close)||b.low>Math.min(b.open,b.close)||(i>0&&b.time<=bars[i-1].time)))return null;
  const last=bars.at(-1),prev=bars.slice(-21,-1),exit=prev.slice(-10);
  if(now-last.time-14400>14400)return null;

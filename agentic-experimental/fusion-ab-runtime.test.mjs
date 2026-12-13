@@ -22,3 +22,34 @@ test('bounded prospective pair uses identical context minus fusion, fresh matche
  assert.equal(x.start({...ctx,observedAt:t},Promise.resolve(result('BUY_WATCH'))),false);
  assert.equal(x.report().ordersCreated,0);
 });
+
+test('durable pair waits for a matching tick after both outputs without another model call',async()=>{
+ let t=1728000000,n=0;
+ const q={symbol:'BTCUSD',executionEnabled:false,accountType:'DEMO',environment:'EXPERIMENTAL_NABD_AGENTIC',
+  brokerServer:'Test-Demo',brokerSymbol:'BTCUSD.m',accountLogin:45,timestamp:t,bid:100,ask:101};
+ const ctx={symbol:'BTCUSD',accountType:'DEMO',feedType:'MT5_DEMO_BROKER',observedAt:t,candlesVerified:true,
+  multiTimeframeVerified:true,fusionEvidence:{version:'V5'}};
+ const saved=[],failed=[],events=[];
+ const store={reserve:async()=>true,save:async x=>{saved.push(x);return true;},
+  fail:async x=>failed.push(x),observe:async()=>({scored:0}),report:async()=>({})};
+ const runtime=createFusionRuntime({enabled:true,clock:()=>t,quoteProvider:()=>q,storeProvider:()=>store,
+  onEvent:(_,e)=>events.push(e),brains:{BTCUSD:{analyze:async()=>{n++;t+=6;return result('WAIT');}}}});
+ runtime.start(ctx,Promise.resolve(result('SELL_WATCH')));
+ await new Promise(setImmediate);
+ assert.deepEqual((await runtime.durableReport()).waitingForAnchor,['BTCUSD']);
+ runtime.observe(q);assert.equal(saved.length,0);
+ t++;runtime.observe({...q,timestamp:t});
+ await new Promise(setImmediate);
+ assert.equal(n,1);assert.equal(saved.length,1);assert.equal(saved[0].observedAt,t);
+ assert.equal(failed.length,0);assert.deepEqual(events,['PAIR_RECORDED']);
+ assert.deepEqual((await runtime.durableReport()).waitingForAnchor,[]);
+ for(const delay of [1,16]){
+  t+=3600;q.timestamp=t;
+  runtime.start({...ctx,observedAt:t},Promise.resolve(result('WAIT')));
+  await new Promise(setImmediate);
+  t+=delay;runtime.observe({...q,accountLogin:delay===1?46:45,timestamp:t});
+  await new Promise(setImmediate);
+ }
+ assert.equal(saved.length,1);assert.equal(failed.length,2);
+ assert.equal((await runtime.durableReport()).failureCountsSinceStart.PAIR_NO_FRESH_ANCHOR,2);
+});

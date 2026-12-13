@@ -34,17 +34,34 @@ export function createProfitabilityStore({query,clock=()=>Math.floor(Date.now()/
   return {scored:r.rows.filter(x=>x.state==='SCORED').length,expired:r.rows.filter(x=>x.state==='EXPIRED').length};
  }
  async function report(){
-  const r=await query(`SELECT symbol,stance,state,entry_bid,entry_ask,exit_bid,exit_ask,risk_distance,anchor_at,exit_at FROM agentic_research.ai_paper_outcomes ORDER BY anchor_at DESC,symbol LIMIT 2000`,[]);
+  const r=await query(`SELECT p.symbol,p.stance,p.state,p.entry_bid,p.entry_ask,p.exit_bid,p.exit_ask,p.risk_distance,
+   p.anchor_at,p.exit_at,d.plan_summary #> '{researchEvidence,chart}' AS chart
+   FROM agentic_research.ai_paper_outcomes p
+   LEFT JOIN agentic_research.shadow_analysis_decisions d ON d.symbol=p.symbol AND d.closed_bar_at=to_timestamp(p.bar_at)
+     AND d.stance=p.stance AND d.analyzed_at<=to_timestamp(p.anchor_at)
+     AND d.plan_summary->>'decisionPolicyVersion'='V10_CHART_REVIEW'
+   ORDER BY p.anchor_at DESC,p.symbol LIMIT 2000`,[]);
   const markets={};
   for(const symbol of symbols){
    const rows=r.rows.filter(x=>x.symbol===symbol),scored=rows.filter(x=>x.state==='SCORED');
    let grossProfitR=0,grossLossR=0,wait=0,waitBothNegative=0,waitEitherPositive=0,wins=0,trades=0;
+   // Compare WAIT to sides fixed when the decision was recorded, never
+   // to whichever side won afterwards. Both use the same spread and horizon.
+   const waiting={shortFrames:{samples:0,wins:0,netR:0},fourFrames:{samples:0,wins:0,netR:0}};
    for(const x of scored){
     const o=paperOutcome({stance:x.stance,entryBid:Number(x.entry_bid),entryAsk:Number(x.entry_ask),exitBid:Number(x.exit_bid),exitAsk:Number(x.exit_ask),riskDistance:Number(x.risk_distance)});
+    if(o.netR===null && ['UP','DOWN'].includes(x.chart?.short)){
+     const hypothetical=x.chart.short==='UP'?o.buyR:o.sellR;
+     const add=b=>{b.samples++;if(hypothetical>0)b.wins++;b.netR+=hypothetical;};
+     add(waiting.shortFrames);
+     if(x.chart.short===x.chart.higher && x.chart.blocker===null && x.chart.structure!=='M5_GAP')
+       add(waiting.fourFrames);
+    }
     if(o.netR===null){wait++;if(o.buyR<=0&&o.sellR<=0)waitBothNegative++;if(o.buyR>0||o.sellR>0)waitEitherPositive++;continue;}
     trades++;if(o.netR>0){wins++;grossProfitR+=o.netR;}else grossLossR-=o.netR;
    }
-   markets[symbol]={recorded:rows.length,pending:rows.filter(x=>x.state==='PENDING').length,expired:rows.filter(x=>x.state==='EXPIRED').length,scored:scored.length,directionalSamples:trades,wins,
+   for(const b of Object.values(waiting))b.winRate=b.samples>=30?b.wins/b.samples:null;
+   markets[symbol]={waitReview:{...waiting,policy:'V10_CHART_REVIEW',sideKnownBeforeOutcome:true},recorded:rows.length,pending:rows.filter(x=>x.state==='PENDING').length,expired:rows.filter(x=>x.state==='EXPIRED').length,scored:scored.length,directionalSamples:trades,wins,
     netR:grossProfitR-grossLossR,profitFactor:trades>=30&&grossLossR>0?grossProfitR/grossLossR:null,minimumSamples:30,wait,waitBothNegative,waitEitherPositive};
   }
   return {version:'AI_PAPER_FIXED_HORIZON_V1',markets,retainedWindow:2000,commissionAssumedR:.05,slippageAssumedSpreadFractionPerSide:.1,spreadIncluded:true,actualBrokerProfitability:false,slTpSimulated:false,portfolioDrawdownMeasured:false,overlappingSamplesPossible:true,waitCounterfactualUsesBothDirections:true,waitCounterfactualNotTradableStrategy:true,executionPermission:false,ordersCreated:0};
