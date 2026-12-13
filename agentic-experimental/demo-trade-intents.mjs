@@ -21,7 +21,7 @@ export function createDemoTradeIntents({
  let lastAckRejectReason=null;
  const lastBySymbol={};
  let heartbeatLast=null,heartbeatMatchedAt=null,heartbeatState=null,heartbeatArmed=null;
- let heartbeatAccepted=0;
+ let heartbeatAccepted=0,marketMatchAtHeartbeat={};
  const heartbeatRejects=Object.create(null);
  const heartbeatReplay=new Map();
  function audit(symbol,state,reason=null){
@@ -151,8 +151,13 @@ export function createDemoTradeIntents({
   heartbeatLast=now;heartbeatAccepted++;heartbeatArmed=x.armed;heartbeatMatchedAt=null;
   const quotes=['XAUUSD','BTCUSD'].map(k=>[k,quoteProvider(k)]);
   const fresh=quotes.filter(([k,q])=>q&&q.symbol===k&&Number.isSafeInteger(q.timestamp)&&q.timestamp<=now&&now-q.timestamp<=10);
-  const mismatch=fresh.some(([k,q])=>q.accountType!=='DEMO'||q.environment!=='EXPERIMENTAL_NABD_AGENTIC'||q.executionEnabled!==false||q.accountLogin!==x.accountLogin||q.brokerServer!==x.brokerServer||q.brokerSymbol!==x.brokerSymbols[k])||
-    (registeredDemoLogin!==null&&(registeredDemoLogin!==x.accountLogin||registeredDemoServer!==x.brokerServer));
+  const changed=registeredDemoLogin!==null&&(registeredDemoLogin!==x.accountLogin||registeredDemoServer!==x.brokerServer);
+  const matches=(k,q)=>q.accountType==='DEMO'&&q.environment==='EXPERIMENTAL_NABD_AGENTIC'&&
+    q.executionEnabled===false&&q.accountLogin===x.accountLogin&&q.brokerServer===x.brokerServer&&
+    q.brokerSymbol===x.brokerSymbols[k]&&!changed;
+  marketMatchAtHeartbeat=Object.fromEntries(quotes.map(([k,q])=>[k,!fresh.some(([name])=>name===k)?
+    'WAITING_SENSOR':matches(k,q)?'MATCHED':'MISMATCH']));
+  const mismatch=changed||Object.values(marketMatchAtHeartbeat).includes('MISMATCH');
   heartbeatState=mismatch?'HEARTBEAT_FEED_MISMATCH':fresh.length!==2?'HEARTBEAT_WAITING_SENSOR':'HEARTBEAT_MATCHED';
   if(heartbeatState==='HEARTBEAT_MATCHED')heartbeatMatchedAt=now;
   return {status:heartbeatState,authenticated:true,executionPermission:false};
@@ -349,7 +354,7 @@ export function createDemoTradeIntents({
    mt5HistoryCrossCheckedFills:brokerHistoryMatches.size,
    historyProofMethod:'SEPARATE_SIGNED_READ_ONLY_DEMO_SENSOR_NOT_BROKER_SIGNED',
    uncertainBrokerResults:[...acks.values()].filter(x=>x.status==='EA_UNCERTAIN_BROKER_RESULT').length,
-   heartbeat:{version:'1.25',status:heartbeatState,lastAuthenticatedAt:heartbeatLast===null?null:new Date(heartbeatLast*1000).toISOString(),online:heartbeatLast!==null&&now>=heartbeatLast&&now-heartbeatLast<=40,feedMatched:heartbeatMatchedAt!==null&&now>=heartbeatMatchedAt&&now-heartbeatMatchedAt<=40,eaReportsArmed:heartbeatArmed,accepted:heartbeatAccepted,rejected:{...heartbeatRejects},executionPermission:false},
+   heartbeat:{version:'1.25',status:heartbeatState,marketMatchAtHeartbeat:{...marketMatchAtHeartbeat},lastAuthenticatedAt:heartbeatLast===null?null:new Date(heartbeatLast*1000).toISOString(),online:heartbeatLast!==null&&now>=heartbeatLast&&now-heartbeatLast<=40,feedMatched:heartbeatMatchedAt!==null&&now>=heartbeatMatchedAt&&now-heartbeatMatchedAt<=40,eaReportsArmed:heartbeatArmed,accepted:heartbeatAccepted,rejected:{...heartbeatRejects},executionPermission:false},
    queued:[...queue.keys()],lastBySymbol,executorRegistered:registeredDemoLogin!==null,
    executorOnline:lastExecutorSeen!==null&&clock()>=lastExecutorSeen&&clock()-lastExecutorSeen<=15,
    lastExecutorSeenAt:lastExecutorSeen===null?null:new Date(lastExecutorSeen*1000).toISOString(),

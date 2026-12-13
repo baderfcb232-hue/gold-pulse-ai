@@ -4,8 +4,18 @@ export class HybridScheduler {
     this.config={dailyLimit,perSymbolLimit,minGapSec,newsCooldownSec,paced,opportunityPaced};
     this.slotsPerSymbol=paced?Math.min(perSymbolLimit,Math.floor(dailyLimit/2),288):null;
     if(paced&&(!Number.isSafeInteger(this.slotsPerSymbol)||this.slotsPerSymbol<1))throw Error('INVALID_PACED_BUDGET');
-    this.diagnostics={};
+    this.diagnostics={};this.timeouts=new Map();
     this.day=null;this.total=0;this.counts={};this.state=new Map();
+  }
+  // Only the next ordinary 48-minute window can review a timeout. Never
+  // retry the paid call or reuse the failed bar. DB claims remain mandatory.
+  noteTimeout({symbol,slotStart,closedBarTime,failedAt}){
+    if(this.slotsPerSymbol!==30||!this.config.opportunityPaced||!['XAUUSD','BTCUSD'].includes(symbol)||
+       ![slotStart,closedBarTime,failedAt].every(x=>Number.isSafeInteger(x)&&x>0)||
+       slotStart%2880||closedBarTime%300||failedAt<slotStart||failedAt>=slotStart+2940||
+       closedBarTime+300>failedAt||failedAt-closedBarTime>660)return;
+    if((this.timeouts.get(symbol)?.failedAt||0)<failedAt)
+      this.timeouts.set(symbol,{slotStart,closedBarTime,failedAt});
   }
   consider({symbol,now,quote,bars,news=[],atrM5,chart}={}) {
     const stop=(reason)=>{if(['XAUUSD','BTCUSD'].includes(symbol)&&Number.isSafeInteger(now)&&now>0)this.diagnostics[symbol]={reason,at:now};return {callAI:false,reason};};
@@ -69,6 +79,10 @@ export class HybridScheduler {
         else if(chart.blocker || chart.structure==='M5_GAP' || chart.structure.startsWith('FAILED_'))
           schedulingEvidence=fallback?'LATE_SLOT_REVIEW':null;
       }
+      const missed=this.timeouts.get(symbol);
+      if(missed && slotStart===missed.slotStart+2880 && m5>missed.closedBarTime &&
+         now-missed.failedAt>=this.config.minGapSec && m5+300<=quote.time && now-m5<600 && !event)
+        schedulingEvidence='NEW_BAR_AFTER_TIMEOUT';
       if(!schedulingEvidence)return stop('WAITING_OPPORTUNITY_OR_SLOT_FALLBACK');
     }
     if(this.total>=this.config.dailyLimit||(this.counts[symbol]||0)>=this.config.perSymbolLimit)

@@ -76,6 +76,7 @@ export function validateAnalysisPlan(plan){
 }
 const commonInstructions=[
   'You are NABD isolated DEMO research analyst.',
+  'Read each candle row in the specified candleColumns order, oldest to newest. Null volumes are unavailable.',
   'Evaluate M5, M15, H1, H4 closed broker candles and the provided deterministic technicalEvidence, including EMA8/21/200, RSI14, ATR14 and prior structure only where actually available.',
   'When fusionEvidence is present, compare its prior-channel breakouts, Bollinger mean reversion, MACD, stochastic, Supertrend, rolling VWAP and candle structure against the trend.',
   'When fusionEvidence.sessionStructure is available, assess EMA12, Kaufman efficiency, confirmed swing breaks and retests, NY 09:30 local-clock opening range and anchored VWAP as context.',
@@ -118,6 +119,16 @@ function modelInput(ctx) {
  // Suppressed historical strategies have no vote. Retain the original evidence
  // for the journal, and keep the comparison arm free of FUSION-only fields.
  const input=structuredClone(ctx);
+ // Pack only verified chart values. The explicit order retains all closed
+ // candles and both volume sources without repeated property names.
+ const fields=['time','open','high','low','close','tickVolume','realVolume'];
+ for(const tf of ['M5','M15','H1','H4']){
+  const k='candles'+tf;
+  if(!Array.isArray(input[k]))continue;
+  input.candleColumns=fields;
+  input[k]=input[k].map(b=>fields.map(f=>b[f]??null));
+ }
+ for(const k of ['accountLogin','brokerSymbol','brokerServer'])delete input[k];
  if(input.fusionEvidence?.adaptive?.candidateSuppressed)delete input.fusionEvidence.adaptive.candidate;
  if(input.symbol==='BTCUSD'){
   delete input.goldOfficialContext;
@@ -127,18 +138,21 @@ function modelInput(ctx) {
 }
 export function createResearchBrain({key,model='gpt-4.1-mini',fetcher=fetch,clock=()=>Math.floor(Date.now()/1000)}={}){
  let lastResult=null,lastError=null,lastAttempt=null,runs=0,blocked=0,busy=false;
+ let lastDurationMs=null,lastInputBytes=null,timeouts=0;
  async function analyze(ctx){
   const readiness=validateResearchContext(ctx,clock());
   if(readiness.status!=='RESEARCH_CONTEXT_READY'){blocked++;return readiness;}
   if(!key)return fail(['AI_API_KEY_MISSING']);
   if(busy)return fail(['AI_ANALYSIS_BUSY']);
+  const started=performance.now();
   busy=true;lastAttempt=new Date(clock()*1000).toISOString();
   try{
+   const input=modelInput(ctx);lastInputBytes=Buffer.byteLength(input);
    const response=await fetcher('https://api.openai.com/v1/responses',{
     method:'POST',headers:{authorization:'Bearer '+key,'content-type':'application/json'},
     body:JSON.stringify({model,store:false,max_output_tokens:ctx.symbol==='BTCUSD'?1400:900,
      instructions:commonInstructions+' '+(ctx.symbol==='BTCUSD'?btcInstructions:goldInstructions),
-     input:modelInput(ctx),
+     input,
      text:{format:{type:'json_schema',name:'isolated_nabd_research_plan',strict:true,schema}}}),
     // Allow bounded provider latency; the independent intent gate still revalidates broker quote and bar.
     signal:AbortSignal.timeout(40000)
@@ -159,10 +173,13 @@ export function createResearchBrain({key,model='gpt-4.1-mini',fetcher=fetch,cloc
      confidence:plan.confidence,executionPermission:false};
    lastError=null;
    return {status:'RESEARCH_ANALYSIS_ONLY',plan,tradeAllowed:false,order:null};
-  }catch(e){const reason=classifyResearchFailure(e);lastError=reason;blocked++;return fail([reason]);}
-  finally{busy=false;}
+  }catch(e){
+   const reason=classifyResearchFailure(e);lastError=reason;blocked++;
+   if(reason==='AI_REQUEST_TIMEOUT')timeouts++;
+   return fail([reason]);
+  }finally{lastDurationMs=Math.round(performance.now()-started);busy=false;}
  }
  return {analyze,report:()=>({status:key?'READY_FOR_VERIFIED_DEMO_CONTEXT':'NOT_CONFIGURED',
-  policyVersion:DECISION_POLICY_VERSION,runs,blocked,lastAttempt,lastError,lastResult,executionPermission:false,
+  policyVersion:DECISION_POLICY_VERSION,chartEncoding:'COLUMNS_V1',runs,blocked,timeouts,lastDurationMs,lastInputBytes,lastAttempt,lastError,lastResult,executionPermission:false,
   signal:'WAIT',orderRoutesAvailable:false})};
 }

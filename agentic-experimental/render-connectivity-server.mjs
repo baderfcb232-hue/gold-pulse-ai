@@ -202,7 +202,7 @@ const blsIndicators=createBlsOfficialMonitor();
 const fredHistorical=createFredHistoricalMonitor();
 const delayedCalendar=createDelayedCalendarMonitor();
 const liveCalendarStream=createLiveCalendarStream({journalProvider:()=>connectedJournal});
-let journalState={status:'NOT_CONFIGURED',isolated:true,persistenceConnected:false,writePathEnabled:false};
+let journalState={status:'NOT_CONFIGURED',isolated:true,persistenceConnected:false,writePathEnabled:false,decisionJournalConnected:false,calendarWriteConfigured:false};
 const port=Number(process.env.PORT||10000);
 const model=process.env.NABD_RESEARCH_MODEL||'gpt-4.1-mini';
 let state='NO_API_KEY';
@@ -517,7 +517,13 @@ server.listen(port,'0.0.0.0',()=>{console.log('[NABD AGENTIC TEST] ready on port
     console.log('[NABD SHADOW SELF TEST] FAILED');});
   void connectResearchJournal().then(r=>{
     connectedJournal=r.status==='CONNECTED'?r.journal:null;
-    journalState={status:r.status,isolated:true,persistenceConnected:r.status==='CONNECTED',writePathEnabled:!!connectedJournal&&!!process.env.NABD_TEST_TRADING_ECONOMICS_KEY};
+    const calendarWriteConfigured=!!connectedJournal&&!!process.env.NABD_TEST_TRADING_ECONOMICS_KEY;
+    journalState={status:r.status,isolated:true,persistenceConnected:r.status==='CONNECTED',
+      decisionJournalConnected:!!connectedJournal,calendarWriteConfigured,
+      writePathEnabled:calendarWriteConfigured,writePathScope:'ECONOMIC_CALENDAR_ONLY'};
+    if(connectedJournal)void connectedJournal.recentTimeouts()
+      .then(items=>{for(const item of items)hybrid.noteTimeout(item);})
+      .catch(()=>console.log('[NABD RESEARCH JOURNAL] TIMEOUT_LOOKUP_FAILED'));
     console.log('[NABD RESEARCH JOURNAL]',r.status);
     void flushOperational();
   });

@@ -35,3 +35,21 @@ test('valid observation is still always research only',async()=>{
  assert.equal(m.report().realTime,false);
  assert.equal(m.report().independentActualVerification,false);
 });
+
+test('429 is never verified and honors Retry-After before recovering in delayed-only mode',async()=>{
+ const {fetchDelayedCalendar}=await import('./delayed-consensus.mjs');
+ let t=now,n=0;
+ const monitor=createDelayedCalendarMonitor({clock:()=>t,load:()=>fetchDelayedCalendar({now:t,fetcher:async()=>{
+  n++;
+  if(n<=2)return {ok:false,status:429,headers:{get:()=>n===1?'7201':null}};
+  return {ok:true,json:async()=>payload};
+ }})});
+ assert.equal(monitor.report().evidence.delayedProviderVerified,false);
+ assert.equal((await monitor.poll()).evidence.delayedProviderVerified,false);
+ t+=7200;await monitor.poll();assert.equal(n,1);
+ t++;await monitor.poll();assert.equal(n,2);
+ t+=7199;await monitor.poll();assert.equal(n,2);
+ t++;await monitor.poll();assert.equal(n,3);
+ const r=monitor.report();assert.equal(r.status,'OBSERVING_DELAYED_REFERENCE');
+ assert.equal(r.retryNotBefore,null);assert.equal(r.tradingEnabled,false);assert.equal(r.realTime,false);
+});

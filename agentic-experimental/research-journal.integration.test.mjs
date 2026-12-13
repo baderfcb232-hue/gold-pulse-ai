@@ -352,3 +352,19 @@ test('WAIT review uses only the recorded direction even when the opposite side w
   assert.equal(v.shortFrames.wins,0);assert.ok(v.fourFrames.netR<0);assert.equal(v.fourFrames.winRate,null);
  }finally{await c.close();}
 });
+
+test('startup reads only a recent, verified timeout with no subsequent claim',{skip:!url},async()=>{
+ const slot=2073600000;
+ let now=slot+605;
+ const c=await connectResearchJournal({url,clock:()=>now});
+ try{
+  assert.equal((await c.journal.reservePrimarySlot({symbol:'XAUUSD',slotStart:slot})).inserted,true);
+  now+=40;
+  const row={symbol:'XAUUSD',closedBarAt:slot+300,analyzedAt:now,trigger:'M5_CLOSED',status:'BLOCKED',reasonCodes:['AI_REQUEST_TIMEOUT']};
+  assert.equal((await c.journal.saveAnalysis(row)).inserted,true);
+  now=slot+3000;
+  assert.deepEqual(await c.journal.recentTimeouts(),[{symbol:'XAUUSD',slotStart:slot,closedBarTime:slot+300,failedAt:slot+645}]);
+  assert.equal((await c.journal.reservePrimarySlot({symbol:'XAUUSD',slotStart:slot+2880})).inserted,true);
+  assert.deepEqual(await c.journal.recentTimeouts(),[]);
+ }finally{await c.close();}
+});

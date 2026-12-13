@@ -390,3 +390,12 @@ test('queued proposal cannot migrate to a different account, new candle or wider
  }
  assert.equal(create().consider({...proposal,plan:{...watch,confidence:1.1}}).created,false);
 });
+
+test('missing gold leaves BTC heartbeat independently visible without changing shared authorization',()=>{
+ const d=create({quoteProvider:s=>s==='BTCUSD'?{...full(s),symbol:s,executionEnabled:false}:null});
+ assert.equal(d.heartbeat(hb()).status,'HEARTBEAT_WAITING_SENSOR');
+ const report=d.report();
+ assert.deepEqual(report.heartbeat.marketMatchAtHeartbeat,{XAUUSD:'WAITING_SENSOR',BTCUSD:'MATCHED'});
+ assert.equal(report.heartbeat.executionPermission,false);assert.equal(report.heartbeat.feedMatched,false);
+ assert.equal(report.executorRegistered,false);assert.ok(!JSON.stringify(report).includes('1234567'));
+});

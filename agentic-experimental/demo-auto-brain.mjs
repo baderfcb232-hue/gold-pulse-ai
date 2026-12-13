@@ -84,7 +84,10 @@ export function createDemoAutoBrain({
    const result=await primary;
    const critic=reviewDecision(ctx,result.plan);
    if(result.status!=='RESEARCH_ANALYSIS_ONLY'||!result.plan){
-    blocked++;record(symbol,'BLOCKED',{reason:(result.reasons||['AI_ANALYSIS_FAILED']).join(',')});
+    const reason=(result.reasons||['AI_ANALYSIS_FAILED']).join(',');
+    if(reason==='AI_REQUEST_TIMEOUT')scheduler.noteTimeout?.({...trigger,failedAt:clock()});
+    blocked++;record(symbol,'BLOCKED',{reason,...(reason==='AI_REQUEST_TIMEOUT'?{
+     recovery:'NEXT_ELIGIBLE_WINDOW',summaryAr:'انتهت مهلة المحلّل. يستمر فحص الشموع، وتُراجع بيانات جديدة في النافذة التالية.'}:{})});
    }else{
     completed++;
     record(symbol,'ANALYZED',{stance:result.plan.stance,

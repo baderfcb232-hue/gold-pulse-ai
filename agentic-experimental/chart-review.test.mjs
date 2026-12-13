@@ -170,3 +170,58 @@ test('changing a future bar cannot alter the last available multi-frame reading'
  rows.at(-1).high=999;rows.at(-1).close=999;
  assert.equal(update(rows,rows.length-1).technical.H4.lastClose,100);
 });
+
+test('the first-reading counter separates agreement against EMA200 from disagreement',()=>{
+ const w=createChartWatch(),s=snapshot(start),f=multiTimeframeFeatures(s);
+ for(const x of Object.values(f))x.emaDirection='UP';
+ f.M5.ema200=101;
+ const read=w.track(s,start,f,80);
+ assert.equal(read.chart.blocker,'EMA200_CONFLICT');
+ assert.match(w.report(start).summaryAr,/لم يتجاوز متوسط ٢٠٠/);
+ assert.equal(chartAudit(read.chart).blocker,'EMA200_CONFLICT');
+ f.H4.emaDirection='DOWN';w.track(s,start,f,80);
+ assert.deepEqual(w.report(start).firstReadCounts,{EMA200_CONFLICT:1});
+ assert.equal(w.report(start).current.blocker,'TREND_CONFLICT');
+});
+test('packed requests retain exact candle columns and recover on the next analysis after timeout',async()=>{
+ const s=snapshot(start);
+ s.candlesH1[1].realVolume=47;
+ const input={...s,feedType:'MT5_DEMO_BROKER',observedAt:start,spreadLimit:80,candlesVerified:true,multiTimeframeVerified:true};
+ let calls=0,packed;
+ const brain=createResearchBrain({key:'fixture',clock:()=>start,fetcher:async(_,opts)=>{
+   calls++;packed=JSON.parse(opts.body).input;
+   if(calls===1)throw Object.assign(new Error('timed out'),{name:'TimeoutError'});
+   return {ok:true,json:async()=>({status:'completed',output:[{content:[{type:'output_text',text:JSON.stringify(plan)}]}]})};
+ }});
+ const first=await brain.analyze(input);
+ assert.deepEqual(first.reasons,['AI_REQUEST_TIMEOUT']);assert.equal(first.order,null);
+ assert.equal(brain.report().timeouts,1);assert.equal(calls,1);
+ const response=await brain.analyze(input);
+ assert.equal(response.plan.stance,'WAIT');assert.equal(brain.report().lastError,null);
+ assert.equal(brain.report().timeouts,1);assert.ok(brain.report().lastDurationMs>=0);
+ assert.ok(packed.length<JSON.stringify(input).length*.6);
+ const restored=JSON.parse(packed);
+ assert.equal(restored.accountLogin,undefined);assert.equal(restored.brokerServer,undefined);
+ for(const tf of Object.keys(frames)){
+  const field='candles'+tf;
+  assert.deepEqual(restored[field],s[field].map(b=>[b.time,b.open,b.high,b.low,b.close,b.tickVolume,b.realVolume??null]));
+ }
+});
+
+test('timeout review uses a different closed bar in the next window and never an extra slot',async()=>{
+ let now=start+2400,calls=0;
+ const claims=[];
+ const scheduler=new HybridScheduler({paced:true,opportunityPaced:true});
+ const ai=createDemoAutoBrain({enabled:true,scheduler,clock:()=>now,
+  journalProvider:()=>({reservePrimarySlot:async x=>{claims.push(x);return {inserted:true};},saveAnalysis:async()=>({inserted:true})}),
+  brains:{BTCUSD:{analyze:async()=>++calls===1?{status:'BLOCKED',reasons:['AI_REQUEST_TIMEOUT']}:{status:'RESEARCH_ANALYSIS_ONLY',plan}}}});
+ ai.onSnapshot(snapshot(now));await ai.flush();
+ assert.equal(ai.report().lastBySymbol.BTCUSD.recovery,'NEXT_ELIGIBLE_WINDOW');
+ now+=300;assert.equal(ai.onSnapshot(snapshot(now)).scheduled,false);
+ now=start+3000;assert.equal(ai.onSnapshot(snapshot(now)).scheduled,true);await ai.flush();
+ assert.equal(ai.report().lastBySymbol.BTCUSD.schedulingEvidence,'NEW_BAR_AFTER_TIMEOUT');
+ now+=300;assert.equal(ai.onSnapshot(snapshot(now)).scheduled,false);
+ now=start+6000;assert.equal(ai.onSnapshot(snapshot(now)).scheduled,false);
+ assert.equal(calls,2);assert.deepEqual(claims.map(c=>c.slotStart),[start,start+2880]);
+ assert.equal(ai.report().persistedDecisions,1);
+});

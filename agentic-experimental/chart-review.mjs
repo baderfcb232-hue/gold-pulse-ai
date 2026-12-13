@@ -51,14 +51,18 @@ export function reviewChart(bars,features,spread,limit) {
   const higher=directions.H1===directions.H4 ? directions.H1 : 'MIXED';
   const trend=short===higher && ['UP','DOWN'].includes(short) ? short : null;
   const structure=priceStructure(bars,features.M5);
-  const blocker=technicalBlock(features,trend,spread,limit);
+  const gate=technicalBlock(features,trend,spread,limit);
+  // The mechanical gate deliberately groups both conditions. Explain the
+  // actual conflict separately when all four EMA8/21 pairs already agree.
+  const blocker=gate==='TREND_CONFLICT' && trend ? 'EMA200_CONFLICT' : gate;
   const priority=!blocker && [trend+'_RETEST',trend+'_PULLBACK'].includes(structure);
   return {directions,short,higher,structure,blocker,priority,advisoryOnly:true};
 }
 
 const ar={UP:'صاعد',DOWN:'هابط',MIXED:'متباين',FLAT:'أفقي',UNVERIFIED:'غير مؤكّد'};
 const notes={
-  TREND_CONFLICT:'بانتظار توافق الاتجاه مع الفترات الأربع ومتوسط ٢٠٠ على الخمس دقائق.',
+  TREND_CONFLICT:'اتجاه متوسطَي ٨ و٢١ غير موحّد على الفترات الأربع.',
+  EMA200_CONFLICT:'الإغلاق على الخمس دقائق لم يؤكّد الاتجاه بالنسبة لمتوسط ٢٠٠.',
   SPREAD_LIMIT:'تكلفة السبريد مرتفعة بالنسبة للحركة المتاحة.',
   RSI_UNFAVORABLE:'مؤشر القوة النسبية خارج النطاق المقبول.',
   ATR_MISSING:'قياس التذبذب غير متاح.',
@@ -68,6 +72,9 @@ export function describeChart(r) {
   const context='الاتجاه على ٥ و١٥ دقيقة '+ar[r.short]+'، وعلى الساعة و٤ ساعات '+ar[r.higher]+'. ';
   const risk = r.structure==='M5_GAP' ? 'فيه انقطاع في الشموع الأخيرة. ننتظر تسلسلًا متصلًا.'
     : r.structure.startsWith('FAILED_') ? 'رجع الإغلاق داخل النطاق بعد الكسر. ننتظر تأكيدًا جديدًا.'
+    : r.blocker==='EMA200_CONFLICT' ? (r.short==='UP'?
+      'الاتجاهات متفقة لكن آخر إغلاق لخمس دقائق لم يتجاوز متوسط ٢٠٠ صعودًا.':
+      'الاتجاهات متفقة لكن آخر إغلاق لخمس دقائق لم ينزل تحت متوسط ٢٠٠.')
     : r.priority ? 'ظهرت إعادة اختبار أو عودة مع الاتجاه تستحق مراجعة المحلّل.'
     : notes[r.blocker] || 'المؤشرات متوافقة. ما زالت الفرصة بحاجة لمراجعة المحلّل.';
   return context+risk;
@@ -89,9 +96,10 @@ export function chartAudit(r) {
 // persisted decision are retained. Never feed free-form model text back in.
 export function createChartWatch() {
   let source=null,latest=null,previous=null,count=0,missed=0,lastSeen=0,unavailable=null;
+  let firstReadCounts={};
   function track(s,now,features,limit){
     if (source!==feed(s)) {
-      source=feed(s);previous=null;latest=null;count=0;missed=0;
+      source=feed(s);previous=null;latest=null;count=0;missed=0;firstReadCounts={};
     }
     const bar=s.candlesM5.at(-1).time;
     lastSeen=s.timestamp;
@@ -104,11 +112,13 @@ export function createChartWatch() {
       }
     }
     unavailable=null;
+    const chart=reviewChart(s.candlesM5,features,s.ask-s.bid,limit);
     if (!latest||bar!==latest.bar) {
+      const key=chart.blocker||'TECHNICAL_CHECKS_PASSED';
+      firstReadCounts[key]=(firstReadCounts[key]||0)+1;
       if(latest)missed+=(bar-latest.bar)/300-1;
       count++;
     }
-    const chart=reviewChart(s.candlesM5,features,s.ask-s.bid,limit);
     latest={bar,chart};
     const prior=previous && bar>previous.bar && bar-previous.bar<=5400 ? previous : null;
     let sinceLastDecision=null;
@@ -136,7 +146,7 @@ export function createChartWatch() {
     const status=!lastSeen?'WAITING_FOR_DATA':age<0||age>10?'STALE_QUOTE':unavailable||
       (!latest||now>=latest.bar+600?'WAITING_CURRENT_M5':'OBSERVING');
     const fresh=status==='OBSERVING';
-    return {status,reviewedBars:count,unobservedIntervals:missed,quoteAgeSeconds:age,
+    return {status,reviewedBars:count,firstReadCounts:{...firstReadCounts},unobservedIntervals:missed,quoteAgeSeconds:age,
       lastClosedAt:latest?iso(latest.bar+300):null,nextCloseDueAt:fresh?iso(latest.bar+600):null,
       current:fresh?structuredClone(latest.chart):null,
       summaryAr:fresh?describeChart(latest.chart):status==='STALE_QUOTE'?
