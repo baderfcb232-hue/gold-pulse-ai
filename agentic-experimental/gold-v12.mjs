@@ -17,8 +17,8 @@ export const windows={full:[Date.UTC(2025,1,1)/1000,Date.UTC(2026,10,24)/1000],d
  test:[Date.UTC(2026,4,24)/1000,Date.UTC(2026,10,24)/1000],forward:[Date.UTC(2026,11,14)/1000,Infinity]};
 // A 2-hour study, evaluated at the next open. All levels are relative to the
 // executable price. No benefit from adjusting a stop inside the trigger candle.
-export function exitPath(rows,i,side,d,m=1,trail=true){
- if(![1,-1].includes(side)||!Number.isFinite(d)||d<=0||!Number.isFinite(m)||m<1)throw Error('PATH_INPUT');
+export function exitPath(rows,i,side,d,m=1,trail=true,target=2){
+ if(!Number.isFinite(target)||target<=0||![1,-1].includes(side)||!Number.isFinite(d)||d<=0||!Number.isFinite(m)||m<1)throw Error('PATH_INPUT');
  const start=rows[i],first=rows[i+1],buy=side===1;
  if(!first||!(start.spread>0))return null;
  const entry=first.open+(buy?m*start.spread:0);
@@ -32,9 +32,9 @@ export function exitPath(rows,i,side,d,m=1,trail=true){
   const fee=.05*m+.1*m*(start.spread+b.spread)/d;
   const hit=worst<=stop,fill=Math.min(stop,R(b.open));
   mae=Math.min(mae,(hit?fill:worst)-fee);
-  if(hit||best>=2||k===24){
-   const r=(hit?fill:best>=2?2:R(b.close))-fee;
-   return {r,mae:Math.min(mae,r),exit:i+k,why:hit?(stop===-1?'stop':'protected'):best>=2?'target':'time'};
+  if(hit||best>=target||k===24){
+   const r=(hit?fill:best>=target?target:R(b.close))-fee;
+   return {r,mae:Math.min(mae,r),exit:i+k,why:hit?(stop===-1?'stop':'protected'):best>=target?'target':'time'};
   }
   if(trail&&best>=1.5)stop=Math.max(stop,best-1);
  }
@@ -181,26 +181,30 @@ export function study(rows,m=1,fill=m){
  }
  return {tape,counts};
 }
-export function account(tape,start,end,contract=standard,initialBalance=2000,{capInitial=false,oneIntraday=false,secondAfterWin=false}={}){
+export function account(tape,start,end,contract=standard,initialBalance=2000,{capInitial=false,oneIntraday=false,secondAfterWin=false,allowReentry=null}={}){
  if(!Number.isFinite(initialBalance)||initialBalance<=0)throw Error('INVALID_INITIAL_BALANCE');
  let equity=initialBalance,peak=initialBalance,dd=0,until=0,date=-1,opened=initialBalance,count=0,missing=0,skipped=0;
- let intradayCount=0,priorWon=false;
+ let intradayCount=0,priorWon=false,unresolved=false;
  const accepted=[],monthly={};
  for(const z of tape){
   if(z.t<start||z.t+z.hold>end||z.t<until)continue;
   const day=Math.floor(z.t/DAY);
-  if(day!==date){date=day;opened=equity;count=0;intradayCount=0;priorWon=false;}
+  if(day!==date){date=day;opened=equity;count=0;intradayCount=0;priorWon=false;unresolved=false;}
   if(count>=8||equity<=.98*opened)continue;
   // z.t >= until here, so the previous trade's result is already known.
   const intraday=z.source==='INTRADAY';
   if(intraday&&intradayCount>0&&(oneIntraday||
       (secondAfterWin&&(!priorWon||intradayCount>=2))))continue;
+  // Restrict the callback to facts known before the new trade. A missing
+  // outcome cannot be treated as a loss or as permission to try again.
+  if(allowReentry&&intraday&&intradayCount>0&&(unresolved||
+      !allowReentry({intradayCount,priorWon,why:z.why})))continue;
   const risk=positionRisk(capInitial?Math.min(initialBalance,equity):equity,z.d,z.spread,z.fill,contract);
   if(!risk){skipped++;continue;}
   until=z.end;
   if(!z.result){
    missing++;
-   if(secondAfterWin&&intraday){intradayCount++;priorWon=false;}
+   if((secondAfterWin||allowReentry)&&intraday){intradayCount++;priorWon=false;unresolved=true;}
    continue;
   }
   const delta=risk*z.result.r;

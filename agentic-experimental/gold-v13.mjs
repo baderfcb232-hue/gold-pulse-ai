@@ -64,7 +64,7 @@ export function timeline(rows,m=1){
  return decisions;
 }
 
-export function fills(rows,decisions,{fill,delay},trail=true){
+export function fills(rows,decisions,{fill,delay},trail=true,target=2){
  if(![0,1].includes(delay)||!Number.isFinite(fill)||fill<1)throw Error('INVALID_EXECUTION_SCENARIO');
  let last=0;
  return decisions.map(z=>{
@@ -75,7 +75,7 @@ export function fills(rows,decisions,{fill,delay},trail=true){
   // In a latency shock use the last known spread immediately before the
   // delayed open, with the original direction and stop distance still frozen.
   const spread=intact&&rows[i].spread>0?rows[i].spread:rows[z.index].spread;
-  const result=intact?exitPath(rows,i,z.dir,z.d,fill,trail):null;
+  const result=intact?exitPath(rows,i,z.dir,z.d,fill,trail,target):null;
   const hold=HOLD+300*delay;
   return {...z,result,spread,hold,fill,end:result?rows[result.exit].time+300:z.t+hold};
  });
