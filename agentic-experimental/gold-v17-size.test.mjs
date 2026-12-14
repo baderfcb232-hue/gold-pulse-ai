@@ -15,27 +15,27 @@ test('only fund the minimum when the ordinary budget is insufficient',()=>{
  assert.equal(positionRisk(2000,8,.2),0);
  assert.equal(size(8),8);
  assert.equal(size(9),9);
- assert.equal(size(9.5),9.5);
+ assert.equal(size(9.5),0);
  assert.equal(size(4),4); // no increase on a previously affordable order
- assert.equal(size(15,1800),0);
- assert.equal(size(16,2000,40,1.5),0);
+ assert.equal(size(9,1800),0);
+ assert.equal(size(9.3,2000,40,1.5),0);
  assert.equal(size(9,2000,9),0);
- assert.equal(size(16.16,2400),0);
+ assert.equal(size(9.49,2400),0);
 });
-test('exact USD 17 with costs is permitted, not a cent more, and the daily remainder wins',()=>{
- assert.equal(minimumOnly(2000,16,1,1,standard,40),16);
- assert.equal(minimumOnly(2000,16,1.05,1,standard,40),0);
- assert.equal(minimumOnly(2000,16,1,1,standard,16.99),0);
- assert.equal(size(16.15),16.15);
- assert.equal(size(16.16),0);
- assert.equal(size(16.15,1999),0);
- assert.equal(size(16.16,2400),0);
+test('exact USD 10 with costs is permitted, not a cent more, and the daily remainder wins',()=>{
+ assert.equal(minimumOnly(2000,9,2.75,1,standard,40),9);
+ assert.equal(minimumOnly(2000,9,2.80,1,standard,40),0);
+ assert.equal(minimumOnly(2000,9,2.75,1,standard,9.99),0);
+ assert.equal(size(9.48),9.48);
+ assert.equal(size(9.49),0);
+ assert.equal(size(9.48,1998),0);
+ assert.equal(size(9.49,2400),0);
 });
 test('newly affordable position is included only in the increased-cap simulation',()=>{
- const tape=[trade(t,16,-1)];
+ const tape=[trade(t,9.48,-1)];
  assert.equal(study(tape).v17.summary.minimumLotEntries,1);
  assert.equal(study(tape,false).v17.summary.n,0);
- assert.equal(study([trade(t,16.16,-1)]).v17.summary.n,0);
+ assert.equal(study([trade(t,9.49,-1)]).v17.summary.n,0);
 });
 test('USD reserve includes both charges, never upsizes a previously affordable fill',()=>{
  for(const b of [1600,1800,2000])for(const m of [1,1.5]){
@@ -44,7 +44,7 @@ test('USD reserve includes both charges, never upsizes a previously affordable f
    if(base){assert.equal(actual,base);continue;}
    if(actual){
     assert.equal(actual,d);
-    assert.ok(d*(1+.05*m)+.04*m<=Math.min(b*.0085,17));
+    assert.ok(d*(1+.05*m)+.04*m<=Math.min(b*.005,10));
    }
   }
  }
@@ -75,14 +75,14 @@ test('audit counts eligible signals without needing future candles or hypothetic
  assert.equal(counts.sizeBlocked,1);
  assert.equal(counts.withinMinimumCap,1);
  assert.equal(counts.filled,0);
- assert.equal(audit(rows,[{...signal,d:17}],[]).stillTooLarge,1);
+ assert.equal(audit(rows,[{...signal,d:10}],[]).stillTooLarge,1);
  assert.throws(()=>audit(rows,[{...signal,d:4}],[]),/LEDGER_MISMATCH/);
 });
 
 // Synthetic adverse gaps exercise daily boundaries independently of lot size.
 const gap=(loss,offset=0)=>({...trade(t+offset,4,-loss/4),source:'OPEN'});
 test('V17 uses 5% of opening balance, historical controls keep 2%',()=>{
- const a=[gap(40),trade(t+3600,15,1)];
+ const a=[gap(40),trade(t+3600,9,1)];
  const active=compare({v17:a,reclaim:a,reclaimBoth:a},true);
  assert.equal(active.dailyLossFraction,.05);
  assert.equal(active.results.v17.summary.n,2);
@@ -97,6 +97,6 @@ test('USD 100 loss stops entries, next broker day resets at the lower balance',(
 test('remaining budget reserves costs for both ordinary and minimum lots',()=>{
  assert.equal(study([gap(96),trade(t+3600,4,1)]).v17.summary.n,1);
  assert.equal(study([gap(95),trade(t+3600,4,1)]).v17.summary.n,2);
- assert.equal(study([gap(85),trade(t+3600,15,1)]).v17.summary.n,1);
- assert.equal(study([gap(84),trade(t+3600,15,1)]).v17.summary.n,2);
+ assert.equal(study([gap(91),trade(t+3600,9,1)]).v17.summary.n,1);
+ assert.equal(study([gap(90),trade(t+3600,9,1)]).v17.summary.n,2);
 });
