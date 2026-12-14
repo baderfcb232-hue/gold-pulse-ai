@@ -15,21 +15,36 @@ test('only fund the minimum when the ordinary budget is insufficient',()=>{
  assert.equal(positionRisk(2000,8,.2),0);
  assert.equal(size(8),8);
  assert.equal(size(9),9);
- assert.equal(size(9.5),0);
- assert.equal(size(4),4); // raising all positions to 0.5% would double this one
- assert.equal(size(9,1800),0);
- assert.equal(size(9.3,2000,40,1.5),0);
+ assert.equal(size(9.5),9.5);
+ assert.equal(size(4),4); // no increase on a previously affordable order
+ assert.equal(size(15,1800),0);
+ assert.equal(size(16,2000,40,1.5),0);
  assert.equal(size(9,2000,9),0);
- assert.equal(size(10,2400),0);
+ assert.equal(size(16.16,2400),0);
+});
+test('exact USD 17 with costs is permitted, not a cent more, and the daily remainder wins',()=>{
+ assert.equal(minimumOnly(2000,16,1,1,standard,40),16);
+ assert.equal(minimumOnly(2000,16,1.05,1,standard,40),0);
+ assert.equal(minimumOnly(2000,16,1,1,standard,16.99),0);
+ assert.equal(size(16.15),16.15);
+ assert.equal(size(16.16),0);
+ assert.equal(size(16.15,1999),0);
+ assert.equal(size(16.16,2400),0);
+});
+test('newly affordable position is included only in the increased-cap simulation',()=>{
+ const tape=[trade(t,16,-1)];
+ assert.equal(study(tape).v17.summary.minimumLotEntries,1);
+ assert.equal(study(tape,false).v17.summary.n,0);
+ assert.equal(study([trade(t,16.16,-1)]).v17.summary.n,0);
 });
 test('USD reserve includes both charges, never upsizes a previously affordable fill',()=>{
  for(const b of [1600,1800,2000])for(const m of [1,1.5]){
-  for(let i=1;i<1500;i++){
+  for(let i=1;i<2200;i++){
    const d=i/100,base=positionRisk(b,d,.2,m),actual=size(d,b,40,m);
    if(base){assert.equal(actual,base);continue;}
    if(actual){
     assert.equal(actual,d);
-    assert.ok(d*(1+.05*m)+.04*m<=Math.min(b*.005,10));
+    assert.ok(d*(1+.05*m)+.04*m<=Math.min(b*.0085,17));
    }
   }
  }
@@ -58,8 +73,8 @@ test('audit counts eligible signals without needing future candles or hypothetic
  const signal={index:5,t:t+1800,d:9,dir:1,source:'OPEN'};
  const counts=audit(rows,[signal],[]);
  assert.equal(counts.sizeBlocked,1);
- assert.equal(counts.withinHalfPercent,1);
+ assert.equal(counts.withinMinimumCap,1);
  assert.equal(counts.filled,0);
- assert.equal(audit(rows,[{...signal,d:10}],[]).stillTooLarge,1);
+ assert.equal(audit(rows,[{...signal,d:17}],[]).stillTooLarge,1);
  assert.throws(()=>audit(rows,[{...signal,d:4}],[]),/LEDGER_MISMATCH/);
 });

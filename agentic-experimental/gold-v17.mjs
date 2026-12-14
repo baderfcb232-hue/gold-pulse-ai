@@ -6,6 +6,7 @@ import {timeline,scenarios,fills} from './gold-v13.mjs';
 import {differences,months} from './gold-v15.mjs';
 import {reclaim} from './gold-v16.mjs';
 import {coverage,replay} from './gold-v16-two-years.mjs';
+import {maxMinimumUSD,maxMinimumFraction} from './gold-research-size.mjs';
 import {parseExport} from './chart-replay.mjs';
 
 // Price coordinates already include direction: a stronger short has a
@@ -76,7 +77,7 @@ export function twoYears(raw){
   studies[name]=compare(tape,name==='base',true);
   fixedRiskControl[name]=compare(tape,name==='base',false);
  }
- return {executionAllowed:false,sha256,rows:data.length,...info,studies,fixedRiskControl};
+ return {executionAllowed:false,maxMinimumUSD,maxMinimumFraction,sha256,rows:data.length,...info,studies,fixedRiskControl};
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
  const path=process.argv[2];
