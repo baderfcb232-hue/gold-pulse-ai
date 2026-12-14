@@ -17,7 +17,7 @@ export const windows={full:[Date.UTC(2025,1,1)/1000,Date.UTC(2026,10,24)/1000],d
  test:[Date.UTC(2026,4,24)/1000,Date.UTC(2026,10,24)/1000],forward:[Date.UTC(2026,11,14)/1000,Infinity]};
 // A 2-hour study, evaluated at the next open. All levels are relative to the
 // executable price. No benefit from adjusting a stop inside the trigger candle.
-export function exitPath(rows,i,side,d,m=1,trail=true,target=2){
+export function exitPath(rows,i,side,d,m=1,trail=true,target=2,protect=false){
  if(!Number.isFinite(target)||target<=0||![1,-1].includes(side)||!Number.isFinite(d)||d<=0||!Number.isFinite(m)||m<1)throw Error('PATH_INPUT');
  const start=rows[i],first=rows[i+1],buy=side===1;
  if(!first||!(start.spread>0))return null;
@@ -36,6 +36,9 @@ export function exitPath(rows,i,side,d,m=1,trail=true,target=2){
    const r=(hit?fill:best>=target?target:R(b.close))-fee;
    return {r,mae:Math.min(mae,r),exit:i+k,why:hit?(stop===-1?'stop':'protected'):best>=target?'target':'time'};
   }
+  // V16 optional floor. Active only on the next bar, with adverse
+  // gaps still filled at the worse open. It cannot loosen a tighter stop.
+  if(protect&&best>=1)stop=Math.max(stop,.5);
   if(trail&&best>=1.5)stop=Math.max(stop,best-1);
  }
  return null;
