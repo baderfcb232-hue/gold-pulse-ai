@@ -38,7 +38,13 @@ export function exitPath(rows,i,side,d,m=1,trail=true,target=2,protect=false){
   }
   // V16 optional floor. Active only on the next bar, with adverse
   // gaps still filled at the worse open. It cannot loosen a tighter stop.
-  if(protect&&best>=1)stop=Math.max(stop,.5);
+  // A research policy receives just this completed bar, in signed R units.
+  // It cannot move a stop backwards or act before the stop/target check.
+  if(typeof protect==='function'){
+   const next=protect({stop,open:R(b.open),worst,best,close:R(b.close)});
+   if(!Number.isFinite(next)||next < -1||next>=target)throw Error('INVALID_NEXT_STOP');
+   stop=Math.max(stop,next);
+  }else if(protect&&best>=1)stop=Math.max(stop,.5);
   if(trail&&best>=1.5)stop=Math.max(stop,best-1);
  }
  return null;
