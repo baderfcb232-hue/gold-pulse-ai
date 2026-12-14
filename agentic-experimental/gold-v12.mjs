@@ -181,23 +181,30 @@ export function study(rows,m=1,fill=m){
  }
  return {tape,counts};
 }
-export function account(tape,start,end,contract=standard,initialBalance=2000,{capInitial=false,oneIntraday=false}={}){
+export function account(tape,start,end,contract=standard,initialBalance=2000,{capInitial=false,oneIntraday=false,secondAfterWin=false}={}){
  if(!Number.isFinite(initialBalance)||initialBalance<=0)throw Error('INVALID_INITIAL_BALANCE');
  let equity=initialBalance,peak=initialBalance,dd=0,until=0,date=-1,opened=initialBalance,count=0,missing=0,skipped=0;
- let intradayFilled=false;
+ let intradayCount=0,priorWon=false;
  const accepted=[],monthly={};
  for(const z of tape){
   if(z.t<start||z.t+z.hold>end||z.t<until)continue;
   const day=Math.floor(z.t/DAY);
-  if(day!==date){date=day;opened=equity;count=0;intradayFilled=false;}
+  if(day!==date){date=day;opened=equity;count=0;intradayCount=0;priorWon=false;}
   if(count>=8||equity<=.98*opened)continue;
-  if(oneIntraday&&z.source==='INTRADAY'&&intradayFilled)continue;
+  // z.t >= until here, so the previous trade's result is already known.
+  const intraday=z.source==='INTRADAY';
+  if(intraday&&intradayCount>0&&(oneIntraday||
+      (secondAfterWin&&(!priorWon||intradayCount>=2))))continue;
   const risk=positionRisk(capInitial?Math.min(initialBalance,equity):equity,z.d,z.spread,z.fill,contract);
   if(!risk){skipped++;continue;}
   until=z.end;
-  if(!z.result){missing++;continue;}
-  if(z.source==='INTRADAY')intradayFilled=true;
+  if(!z.result){
+   missing++;
+   if(secondAfterWin&&intraday){intradayCount++;priorWon=false;}
+   continue;
+  }
   const delta=risk*z.result.r;
+  if(intraday){intradayCount++;priorWon=delta>0;}
   dd=Math.max(dd,1-(equity+risk*z.result.mae)/peak);
   const period=new Date(1000*z.t).toISOString().slice(0,7);
   const change=delta/equity;
