@@ -43,10 +43,10 @@ function stats(ledger){
  return {meanUSD:mean(outcomes),meanWinUSD:mean(outcomes.filter(x=>x>0)),
   meanLossUSD:mean(outcomes.filter(x=>x<0))};
 }
-export function compare(tape,includeLedger=false){
+export function compare(tape,includeLedger=false,minimumLotOnly=true){
  const results={},paired={};
  for(const key of ['reclaimBoth','reclaim','v17']){
-  const {ledger,...result}=replay(tape[key],true);
+  const {ledger,...result}=replay(tape[key],true,minimumLotOnly);
   paired[key]=ledger.map(x=>({t:Date.parse(x.signal+'Z')/1000,delta:x.netUSD}));
   results[key]={...result,...stats(ledger),...(includeLedger?{ledger}:{})};
  }
@@ -67,12 +67,16 @@ export function twoYears(raw){
  const sha256=createHash('sha256').update(raw).digest('hex');
  if(sha256!==historicalSHA)throw Error('DIFFERENT_V16_EXPORT');
  const {data,...info}=coverage(parseExport(raw.toString('utf8'),0));
- const cache=new Map(),studies={};
+ const cache=new Map(),studies={},fixedRiskControl={};
  for(const [name,scenario] of Object.entries(scenarios)){
   if(!cache.has(scenario.model))cache.set(scenario.model,timeline(data,scenario.model));
-  studies[name]=compare(tapes(data,cache.get(scenario.model),scenario),name==='base');
+  // Apply the same sizing rule to both references, and preserve the exact
+  // original 0.4% replay separately so the two effects remain measurable.
+  const tape=tapes(data,cache.get(scenario.model),scenario);
+  studies[name]=compare(tape,name==='base',true);
+  fixedRiskControl[name]=compare(tape,name==='base',false);
  }
- return {executionAllowed:false,sha256,rows:data.length,...info,studies};
+ return {executionAllowed:false,sha256,rows:data.length,...info,studies,fixedRiskControl};
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
  const path=process.argv[2];

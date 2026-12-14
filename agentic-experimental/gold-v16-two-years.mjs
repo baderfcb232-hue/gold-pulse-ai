@@ -23,8 +23,8 @@ export function coverage(rows){
  }
  return {data,sessions:sessions.size,absentWeekdays};
 }
-export function replay(tape,includeLedger=false){
- const limits={capInitial:true,secondAfterWin:true};
+export function replay(tape,includeLedger=false,minimumLotOnly=false){
+ const limits={capInitial:true,secondAfterWin:true,minimumLotOnly};
  const {accepted}=account(tape,start,end,standard,2000,limits);
  const summary=metrics(tape,start,end,standard,2000,limits);
  const years=[[],[]],ledger=[];

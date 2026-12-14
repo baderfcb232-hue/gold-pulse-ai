@@ -1,5 +1,6 @@
 // NABD XAUUSD research only. No order I/O or model-provider calls.
 // Epoch seconds encode MT5 wall time (offset=0); no inferred London/NY timezone.
+import {minimumOnly} from './gold-research-size.mjs';
 import {parseExport} from './chart-replay.mjs';
 import {setup as legacySetup,decision as legacyDecision,fit,path as legacyPath} from './desk-v11.mjs';
 import {readFileSync} from 'node:fs';
@@ -190,10 +191,11 @@ export function study(rows,m=1,fill=m){
  }
  return {tape,counts};
 }
-export function account(tape,start,end,contract=standard,initialBalance=2000,{capInitial=false,oneIntraday=false,secondAfterWin=false,allowReentry=null}={}){
+export function account(tape,start,end,contract=standard,initialBalance=2000,{capInitial=false,oneIntraday=false,secondAfterWin=false,allowReentry=null,minimumLotOnly=false}={}){
  if(!Number.isFinite(initialBalance)||initialBalance<=0)throw Error('INVALID_INITIAL_BALANCE');
  let equity=initialBalance,peak=initialBalance,dd=0,until=0,date=-1,opened=initialBalance,count=0,missing=0,skipped=0;
  let intradayCount=0,priorWon=false,unresolved=false;
+ let exceptions=0;
  const accepted=[],monthly={};
  for(const z of tape){
   if(z.t<start||z.t+z.hold>end||z.t<until)continue;
@@ -208,7 +210,10 @@ export function account(tape,start,end,contract=standard,initialBalance=2000,{ca
   // outcome cannot be treated as a loss or as permission to try again.
   if(allowReentry&&intraday&&intradayCount>0&&(unresolved||
       !allowReentry({intradayCount,priorWon,why:z.why})))continue;
-  const risk=positionRisk(capInitial?Math.min(initialBalance,equity):equity,z.d,z.spread,z.fill,contract);
+  const sizingBalance=capInitial?Math.min(initialBalance,equity):equity;
+  const regular=positionRisk(sizingBalance,z.d,z.spread,z.fill,contract);
+  const risk=regular||(!minimumLotOnly?0:minimumOnly(
+   sizingBalance,z.d,z.spread,z.fill,contract,equity-.98*opened));
   if(!risk){skipped++;continue;}
   until=z.end;
   if(!z.result){
@@ -216,6 +221,7 @@ export function account(tape,start,end,contract=standard,initialBalance=2000,{ca
    if((secondAfterWin||allowReentry)&&intraday){intradayCount++;priorWon=false;unresolved=true;}
    continue;
   }
+  if(!regular)exceptions++;
   const delta=risk*z.result.r;
   if(intraday){intradayCount++;priorWon=delta>0;}
   dd=Math.max(dd,1-(equity+risk*z.result.mae)/peak);
@@ -236,6 +242,7 @@ export function account(tape,start,end,contract=standard,initialBalance=2000,{ca
   monthly:Object.fromEntries(Object.entries(monthly).map(([k,v])=>[k,round(v)])),
   positiveMonths:Object.values(monthly).filter(v=>v>0).length,
   usdWithoutBestMonth:round(equity-initialBalance-Math.max(0,...Object.values(monthly)))};
+ if(minimumLotOnly)summary.minimumLotEntries=exceptions;
  return {summary,accepted};
 }
 export function experiment(rows,phase,m=1,fill=m){
