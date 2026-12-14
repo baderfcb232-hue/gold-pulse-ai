@@ -1,5 +1,6 @@
 // NABD Agentic AI isolated connectivity service.
 // No imports from production. No trading, database, Telegram, or signal routes.
+import {openingWindow} from './gold-open-paper.mjs';
 import http from 'node:http';
 import {authorizedView, createObservatory} from './observatory.mjs';
 import {createOfficialEventWatch} from './official-event-watch.mjs';
@@ -109,6 +110,19 @@ function serializeForwardDb(symbol,work){
  void next.finally(()=>{if(forwardDbQueue.get(symbol)===next)forwardDbQueue.delete(symbol)});
 }
 
+// The observer has no reference to order paths or the analyst. A signed
+// snapshot is sampled during warm-up or while a paper observation is open.
+let openBusy=false,openActive=null,openLast=0,openErrors=0,openStatus='WAITING_FOR_SIGNED_GOLD';
+function observeOpening(q){
+ if(q?.symbol!=='XAUUSD'||!connectedJournal?.openObserve||openBusy)return;
+ const elapsed=q.timestamp-openLast;
+ if(elapsed<1||(!openingWindow(q.timestamp)&&elapsed<(openActive===false?900:10)))return;
+ openBusy=true;
+ void connectedJournal.openObserve(q).then(v=>{
+  if(!v)return;
+  openLast=q.timestamp;openActive=v.active;openStatus=v.status;
+ }).catch(()=>{openErrors++;openLast=q.timestamp;}).finally(()=>{openBusy=false;});
+}
 // Independent gold H4 research probe: one sampled quote per minute, plus new deep H4 bars.
 let goldH4Busy=false,goldH4LastTick=0,goldH4LastBar=0,goldH4Errors=0;
 function observeGoldH4(q){
@@ -254,6 +268,24 @@ const server=http.createServer(async(req,res)=>{
     try{const data=await connectedJournal.lwReport();res.writeHead(200,headers);res.end(JSON.stringify({...data,latestStatus:lwLatest,writeErrors:lwErrors,busySkips:lwBusySkips}));}
     catch{res.writeHead(503,headers);res.end(JSON.stringify({error:'LW_RESEARCH_JOURNAL_UNAVAILABLE'}));}return;
   }
+  if(pathname==='/gold-open/status'&&req.method==='GET'){
+    const headers={'Content-Type':'application/json','Cache-Control':'private, no-store'};
+    try{
+      const data=await connectedJournal.openReport();
+      // Only publish readiness and sample counts. Keep observation details private.
+      const privateView=authorizedView(req.headers.authorization,process.env.NABD_DEMO_VIEW_TOKEN);
+      const {version,sessions,requiredPriorSessions,remainingPriorSessions,closed,invalidated,clockAssumption,executionAllowed,simulated}=data;
+      const ready={version,sessions,requiredPriorSessions,remainingPriorSessions,closed,invalidated,clockAssumption,executionAllowed,simulated};
+      const probeStatus=privateView?openStatus:
+       openStatus==='FEED_CHANGED'||openStatus==='WAITING_FOR_SIGNED_GOLD'?openStatus:
+       remainingPriorSessions?'COLLECTING_REFERENCE_SESSIONS':'MONITORING_PAPER_ONLY';
+      res.writeHead(200,headers);res.end(JSON.stringify({...(privateView?data:ready),probeStatus,
+       lastCheckedAt:openLast||null,probeErrors:openErrors}));
+    }catch{
+      res.writeHead(503,headers);res.end(JSON.stringify({status:'RESEARCH_UNAVAILABLE',executionAllowed:false}));
+    }
+    return;
+  }
   if(pathname==='/gold-h4-research/status'&&req.method==='GET'){
     const headers={'Content-Type':'application/json','Cache-Control':'private, no-store'};
     if(!authorizedView(req.headers.authorization,process.env.NABD_DEMO_VIEW_TOKEN)){res.writeHead(403,headers);res.end(JSON.stringify({error:'READ_AUTH_REQUIRED'}));return;}
@@ -362,6 +394,7 @@ const server=http.createServer(async(req,res)=>{
       for(const symbol of verdict.symbols){
         const snapshot=demoIngest.getLatest(symbol);
         observeGoldH4(snapshot);
+        try{observeOpening(snapshot);}catch{openErrors++;}
         observeLW(snapshot);
         forwardEvaluation.observe(snapshot);
         fusionRuntime.observe(snapshot);
