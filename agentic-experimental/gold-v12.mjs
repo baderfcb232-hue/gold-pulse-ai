@@ -181,18 +181,22 @@ export function study(rows,m=1,fill=m){
  }
  return {tape,counts};
 }
-export function account(tape,start,end,contract=standard){
- let equity=2000,peak=2000,dd=0,until=0,date=-1,opened=2000,count=0,missing=0,skipped=0;
+export function account(tape,start,end,contract=standard,initialBalance=2000,{capInitial=false,oneIntraday=false}={}){
+ if(!Number.isFinite(initialBalance)||initialBalance<=0)throw Error('INVALID_INITIAL_BALANCE');
+ let equity=initialBalance,peak=initialBalance,dd=0,until=0,date=-1,opened=initialBalance,count=0,missing=0,skipped=0;
+ let intradayFilled=false;
  const accepted=[],monthly={};
  for(const z of tape){
   if(z.t<start||z.t+z.hold>end||z.t<until)continue;
   const day=Math.floor(z.t/DAY);
-  if(day!==date){date=day;opened=equity;count=0;}
+  if(day!==date){date=day;opened=equity;count=0;intradayFilled=false;}
   if(count>=8||equity<=.98*opened)continue;
-  const risk=positionRisk(equity,z.d,z.spread,z.fill,contract);
+  if(oneIntraday&&z.source==='INTRADAY'&&intradayFilled)continue;
+  const risk=positionRisk(capInitial?Math.min(initialBalance,equity):equity,z.d,z.spread,z.fill,contract);
   if(!risk){skipped++;continue;}
   until=z.end;
   if(!z.result){missing++;continue;}
+  if(z.source==='INTRADAY')intradayFilled=true;
   const delta=risk*z.result.r;
   dd=Math.max(dd,1-(equity+risk*z.result.mae)/peak);
   const period=new Date(1000*z.t).toISOString().slice(0,7);
@@ -207,11 +211,11 @@ export function account(tape,start,end,contract=standard){
   return {n:a.length,wins:pos.length,win:a.length?round(100*pos.length/a.length):null,
    pf:loss?round(sum(pos)/loss):null,usd:round(sum(a))};
  }
- const summary={...totals(accepted),pct:round(100*(equity/2000-1)),dd:round(100*dd),missing,skipped,
+ const summary={...totals(accepted),pct:round(100*(equity/initialBalance-1)),dd:round(100*dd),missing,skipped,
   long:totals(accepted.filter(z=>z.dir===1)),short:totals(accepted.filter(z=>z.dir===-1)),
   monthly:Object.fromEntries(Object.entries(monthly).map(([k,v])=>[k,round(v)])),
   positiveMonths:Object.values(monthly).filter(v=>v>0).length,
-  usdWithoutBestMonth:round(equity-2000-Math.max(0,...Object.values(monthly)))};
+  usdWithoutBestMonth:round(equity-initialBalance-Math.max(0,...Object.values(monthly)))};
  return {summary,accepted};
 }
 export function experiment(rows,phase,m=1,fill=m){
