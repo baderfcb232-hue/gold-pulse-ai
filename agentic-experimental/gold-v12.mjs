@@ -191,7 +191,9 @@ export function study(rows,m=1,fill=m){
  }
  return {tape,counts};
 }
-export function account(tape,start,end,contract=standard,initialBalance=2000,{capInitial=false,oneIntraday=false,secondAfterWin=false,allowReentry=null,minimumLotOnly=false}={}){
+export function account(tape,start,end,contract=standard,initialBalance=2000,{capInitial=false,oneIntraday=false,secondAfterWin=false,allowReentry=null,minimumLotOnly=false,dailyLossFraction=.02}={}){
+ if(!Number.isFinite(dailyLossFraction)||dailyLossFraction<=0||dailyLossFraction>=1)
+  throw Error('INVALID_DAILY_LIMIT');
  if(!Number.isFinite(initialBalance)||initialBalance<=0)throw Error('INVALID_INITIAL_BALANCE');
  let equity=initialBalance,peak=initialBalance,dd=0,until=0,date=-1,opened=initialBalance,count=0,missing=0,skipped=0;
  let intradayCount=0,priorWon=false,unresolved=false;
@@ -201,7 +203,8 @@ export function account(tape,start,end,contract=standard,initialBalance=2000,{ca
   if(z.t<start||z.t+z.hold>end||z.t<until)continue;
   const day=Math.floor(z.t/DAY);
   if(day!==date){date=day;opened=equity;count=0;intradayCount=0;priorWon=false;unresolved=false;}
-  if(count>=8||equity<=.98*opened)continue;
+  const remaining=equity-(1-dailyLossFraction)*opened;
+  if(count>=8||remaining<=0)continue;
   // z.t >= until here, so the previous trade's result is already known.
   const intraday=z.source==='INTRADAY';
   if(intraday&&intradayCount>0&&(oneIntraday||
@@ -213,7 +216,10 @@ export function account(tape,start,end,contract=standard,initialBalance=2000,{ca
   const sizingBalance=capInitial?Math.min(initialBalance,equity):equity;
   const regular=positionRisk(sizingBalance,z.d,z.spread,z.fill,contract);
   const risk=regular||(!minimumLotOnly?0:minimumOnly(
-   sizingBalance,z.d,z.spread,z.fill,contract,equity-.98*opened));
+   sizingBalance,z.d,z.spread,z.fill,contract,remaining));
+  // Reserve normal stop costs against the same daily budget as minimum lots.
+  // Preserve the older reference ledgers when the exception is disabled.
+  if(minimumLotOnly&&regular&&regular*(1+.05*z.fill+.2*z.fill*z.spread/z.d)>remaining)continue;
   if(!risk){skipped++;continue;}
   until=z.end;
   if(!z.result){

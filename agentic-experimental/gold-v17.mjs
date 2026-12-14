@@ -6,7 +6,7 @@ import {timeline,scenarios,fills} from './gold-v13.mjs';
 import {differences,months} from './gold-v15.mjs';
 import {reclaim} from './gold-v16.mjs';
 import {coverage,replay} from './gold-v16-two-years.mjs';
-import {maxMinimumUSD,maxMinimumFraction} from './gold-research-size.mjs';
+import {dailyLossFraction,maxMinimumUSD,maxMinimumFraction} from './gold-research-size.mjs';
 import {parseExport} from './chart-replay.mjs';
 
 // Price coordinates already include direction: a stronger short has a
@@ -47,7 +47,7 @@ function stats(ledger){
 export function compare(tape,includeLedger=false,minimumLotOnly=true){
  const results={},paired={};
  for(const key of ['reclaimBoth','reclaim','v17']){
-  const {ledger,...result}=replay(tape[key],true,minimumLotOnly);
+  const {ledger,...result}=replay(tape[key],true,minimumLotOnly,minimumLotOnly?dailyLossFraction:.02);
   paired[key]=ledger.map(x=>({t:Date.parse(x.signal+'Z')/1000,delta:x.netUSD}));
   results[key]={...result,...stats(ledger),...(includeLedger?{ledger}:{})};
  }
@@ -59,7 +59,7 @@ export function compare(tape,includeLedger=false,minimumLotOnly=true){
    drawdownChangePoints:round(after.dd-before.dd),
    complete:before.n>0&&after.n>0&&!before.missing&&!after.missing};
  }
- return {results,vs};
+ return {dailyLossFraction:minimumLotOnly?dailyLossFraction:.02,results,vs};
 }
 
 // Explicit invocation only, using the same broker export as the V16 report.
@@ -77,7 +77,7 @@ export function twoYears(raw){
   studies[name]=compare(tape,name==='base',true);
   fixedRiskControl[name]=compare(tape,name==='base',false);
  }
- return {executionAllowed:false,maxMinimumUSD,maxMinimumFraction,sha256,rows:data.length,...info,studies,fixedRiskControl};
+ return {executionAllowed:false,dailyLossFraction,maxMinimumUSD,maxMinimumFraction,sha256,rows:data.length,...info,studies,fixedRiskControl};
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
  const path=process.argv[2];

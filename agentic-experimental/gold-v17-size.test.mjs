@@ -5,7 +5,7 @@ import {minimumOnly} from './gold-research-size.mjs';
 import {compare} from './gold-v17.mjs';
 import {audit} from './gold-v17-size-audit.mjs';
 
-const size=(d,b=2000,remaining=40,m=1)=>minimumOnly(b,d,.2,m,standard,remaining);
+const size=(d,b=2000,remaining=100,m=1)=>minimumOnly(b,d,.2,m,standard,remaining);
 const t=Date.UTC(2025,1,3)/1000;
 const trade=(time,d,r)=>({t:time,dir:1,source:'INTRADAY',d,spread:.2,fill:1,
  hold:7200,end:time+600,result:{r,mae:Math.min(0,r),why:'time'}});
@@ -77,4 +77,26 @@ test('audit counts eligible signals without needing future candles or hypothetic
  assert.equal(counts.filled,0);
  assert.equal(audit(rows,[{...signal,d:17}],[]).stillTooLarge,1);
  assert.throws(()=>audit(rows,[{...signal,d:4}],[]),/LEDGER_MISMATCH/);
+});
+
+// Synthetic adverse gaps exercise daily boundaries independently of lot size.
+const gap=(loss,offset=0)=>({...trade(t+offset,4,-loss/4),source:'OPEN'});
+test('V17 uses 5% of opening balance, historical controls keep 2%',()=>{
+ const a=[gap(40),trade(t+3600,15,1)];
+ const active=compare({v17:a,reclaim:a,reclaimBoth:a},true);
+ assert.equal(active.dailyLossFraction,.05);
+ assert.equal(active.results.v17.summary.n,2);
+ assert.equal(study(a,false).v17.summary.n,1);
+});
+test('USD 100 loss stops entries, next broker day resets at the lower balance',()=>{
+ const a=[gap(100),trade(t+3600,4,1),gap(95,86400),trade(t+90000,4,1),trade(t+172800,4,1)];
+ const v=study(a).v17;
+ assert.equal(v.summary.n,3);
+ assert.equal(v.endingUSD,1809);
+});
+test('remaining budget reserves costs for both ordinary and minimum lots',()=>{
+ assert.equal(study([gap(96),trade(t+3600,4,1)]).v17.summary.n,1);
+ assert.equal(study([gap(95),trade(t+3600,4,1)]).v17.summary.n,2);
+ assert.equal(study([gap(85),trade(t+3600,15,1)]).v17.summary.n,1);
+ assert.equal(study([gap(84),trade(t+3600,15,1)]).v17.summary.n,2);
 });

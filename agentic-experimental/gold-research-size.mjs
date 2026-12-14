@@ -1,6 +1,7 @@
 // Offline V17 lot exception, in dollars. Never resize an already affordable order.
 import {positionRisk,standard} from './gold-open-policy.mjs';
 
+export const dailyLossFraction=.05;
 export const maxMinimumUSD=17;
 export const maxMinimumFraction=maxMinimumUSD/2000;
 export function minimumOnly(balance,d,spread,m,lot,remaining){
