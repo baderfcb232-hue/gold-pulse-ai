@@ -8,6 +8,7 @@ import {createGoldContextMonitor} from './gold-context.mjs';
 const officialMacro=createOfficialEventWatch();
 const goldContext=createGoldContextMonitor();
 const observatory=createObservatory({calendar:()=>officialMacro.report(),goldContext:()=>goldContext.report(),
+ onGoldWaitAudit:event=>console.log('[NABD GOLD WAIT LEDGER]',JSON.stringify(event)),
  onGoldHourAudit:event=>console.log('[NABD GOLD HOUR PAPER]',JSON.stringify(event)),
  onGoldFrameAudit:event=>console.log('[NABD GOLD FRAME PAPER]',JSON.stringify(event)),
  onPairedAudit:event=>console.log('[NABD PAIRED PAPER]',JSON.stringify(event))});

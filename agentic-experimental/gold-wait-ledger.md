@@ -1,0 +1,5 @@
+# Gold rejected opportunities (isolated Demo only)
+- One observation per completed, blocked Gold plan and signal candle. The actual intent verdict, technical alignment and price geometry are separate evidence.
+- A paper counterfactual is frozen only for a unique closed M5 breakout/retest held by a fresh verified Demo quote. Mixed trend alignment can be studied, but a missing retest, wide spread, invalid feed or protected news window is not forced into a trade. No candidate is a separate outcome.
+- Paper entry at observed ask/bid, stop at 1.5 ATR (at least four spreads), target 1.3R, horizon 30 minutes, with 0.05R commission and 10% of entry spread per side for slippage, all modeled. Future accepted same-feed ticks only. Gaps and account changes are unscored.
+- Logged as `[NABD GOLD WAIT LEDGER]`, latest 100 events in the existing authenticated `/observatory/v1` under `markets.XAUUSD.goldWaitLedger`. Running samples are in memory and reset at restart; the source log is subject to Render retention. Never treat overlapping observations as independent or use this diagnostic as a broker fill or execution input.

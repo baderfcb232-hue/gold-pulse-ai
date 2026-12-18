@@ -4,6 +4,7 @@ import {makeAnalystBrief} from './analyst-brief.mjs';
 import {createPaperLifecycle} from './paper-lifecycle.mjs';
 import {scenarioRead,scenarioGoldShortFrameResearch} from './scenario-analyst.mjs';
 import {createPairedAnalystReview} from './paired-analyst-review.mjs';
+import {createGoldWaitLedger} from './gold-wait-ledger.mjs';
 import {createGoldHourPaper} from './gold-hour-paper.mjs';
 const symbols = ['XAUUSD', 'BTCUSD'];
 const frames = ['M5', 'M15', 'H1', 'H4'];
@@ -22,10 +23,11 @@ function barsOnly(rows) {
 function bank() {
   return {quote:null, bars:Object.fromEntries(frames.map(frame => [frame, []])), cycles:new Map(), lastSchedule:null};
 }
-export function createObservatory({clock = () => Date.now(), calendar = () => null, goldContext = () => null, onPairedAudit = () => {}, onGoldFrameAudit = () => {}, onGoldHourAudit = () => {}} = {}) {
+export function createObservatory({clock = () => Date.now(), calendar = () => null, goldContext = () => null, onPairedAudit = () => {}, onGoldFrameAudit = () => {}, onGoldHourAudit = () => {}, onGoldWaitAudit = () => {}} = {}) {
   const markets = Object.fromEntries(symbols.map(symbol => [symbol, bank()]));
   const paper=createPaperLifecycle(), paired=createPairedAnalystReview({onAudit:onPairedAudit});
   const hourPaper=createGoldHourPaper({onAudit:onGoldHourAudit});
+  const goldWait=createGoldWaitLedger({onAudit:onGoldWaitAudit});
   const snapshots=new Map();
   const acknowledgements = new Map();
   const historyDeals = new Map();
@@ -63,6 +65,7 @@ export function createObservatory({clock = () => Date.now(), calendar = () => nu
     }
     const bar = snapshot.candlesM5.at(-1)?.time;
     snapshots.set(snapshot.symbol,snapshot);
+    if(snapshot.symbol==='XAUUSD')try{const t=Math.floor(clock()/1000);goldWait.observe(snapshot,t);goldWait.expire(t);}catch{/* Paper only. */}
     try { paper.observe(snapshot,Math.floor(clock()/1000),calendar(),snapshot.symbol==='XAUUSD'?goldContext():null); } catch { /* Paper never blocks the existing viewer. */ }
     try { paired.observe(snapshot,Math.floor(clock()/1000)); } catch { /* No effect on the original decision route. */ }
     if(snapshot.symbol==='XAUUSD')try{observeGoldFrames(snapshot,Math.floor(clock()/1000),bar);}catch{/* Separate research, never executes. */}
@@ -84,6 +87,7 @@ export function createObservatory({clock = () => Date.now(), calendar = () => nu
   }
   function decision(p, verdict) {
     const {symbol,closedBarTime,plan,features} = p;
+    if(symbol==='XAUUSD')try{const t=Math.floor(clock()/1000);goldWait.expire(t);goldWait.record({snapshot:snapshots.get(symbol),now:t,bar:closedBarTime,stance:plan.stance,verdict,context:{news:calendar(),goldMacro:goldContext()}});}catch{/* Paper only. */}
     try{paired.record({snapshot:snapshots.get(symbol),now:Math.floor(clock()/1000),
         closedBar:closedBarTime,baseline:plan,news:calendar(),goldMacro:symbol==='XAUUSD'?goldContext():null});}catch{ /* Research does not veto an existing Demo decision. */ }
     partial(symbol,closedBarTime,{thesis:plan.thesis,alternative:plan.counterThesis,evidence:plan.evidence,
@@ -158,7 +162,7 @@ export function createObservatory({clock = () => Date.now(), calendar = () => nu
         cycle.analystBrief=makeAnalystBrief({cycle,market,latestQuote:m.quote,now:at});
       }
       const paperLifecycle=paper.report(symbol,Math.floor(Date.parse(at)/1000));
-      out[symbol] = {goldHourPaper:symbol==='XAUUSD'?hourPaper.report():null,goldFramePaper:symbol==='XAUUSD'?goldFrameReview.report(symbol):null,pairedPerformance:paired.report(symbol),scenarioDesk:paperLifecycle.lastDecision,paperLifecycle,analystBrief:rows[0]?.analystBrief??makeAnalystBrief({market,latestQuote:m.quote,now:at}),quote:m.quote,sourceStatus:sensor.markets?.[symbol]?.status || 'AWAITING_SENSOR',
+      out[symbol] = {goldWaitLedger:symbol==='XAUUSD'?goldWait.report():null,goldHourPaper:symbol==='XAUUSD'?hourPaper.report():null,goldFramePaper:symbol==='XAUUSD'?goldFrameReview.report(symbol):null,pairedPerformance:paired.report(symbol),scenarioDesk:paperLifecycle.lastDecision,paperLifecycle,analystBrief:rows[0]?.analystBrief??makeAnalystBrief({market,latestQuote:m.quote,now:at}),quote:m.quote,sourceStatus:sensor.markets?.[symbol]?.status || 'AWAITING_SENSOR',
         lastSchedule:m.lastSchedule,active:active.includes(symbol),candles:m.bars,cycles:rows};
     }
     const frozen = symbols.flatMap(s=>[markets[s].cycles.get(requested)]).find(Boolean);
