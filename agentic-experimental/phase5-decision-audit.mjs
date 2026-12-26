@@ -11,6 +11,7 @@ const allowStance=x=>['BUY_WATCH','SELL_WATCH','WAIT'].includes(x)?x:null;
 export function createIsolatedDecisionAudit({clock=()=>Math.floor(Date.now()/1000),limit=50}={}){
  if(!Number.isSafeInteger(limit)||limit<1||limit>500)throw Error('INVALID_AUDIT_LIMIT');
  const entries=[],stageCounts=Object.create(null),reasonCounts=Object.create(null);
+ const decisions=Object.fromEntries([...SYMBOLS].map(s=>[s,{WAIT:0,BUY_WATCH:0,SELL_WATCH:0}]));
  let total=0,invalid=0;
  function record(symbol,event){
   if(!SYMBOLS.has(symbol)||!event||typeof event!=='object'||
@@ -27,6 +28,7 @@ export function createIsolatedDecisionAudit({clock=()=>Math.floor(Date.now()/100
    confidence:event.stage==='ANALYZED'&&typeof event.confidence==='number'&&
     Number.isFinite(event.confidence)&&event.confidence>=0&&event.confidence<=1?
     Math.round(event.confidence*100)/100:null};
+  if(item.stance)decisions[symbol][item.stance]++;
   entries.push(item);if(entries.length>limit)entries.shift();
   stageCounts[item.stage]=(stageCounts[item.stage]||0)+1;
   if(reason)reasonCounts[reason]=(reasonCounts[reason]||0)+1;
@@ -36,7 +38,7 @@ export function createIsolatedDecisionAudit({clock=()=>Math.floor(Date.now()/100
  function report(){
   return {status:'ISOLATED_READ_ONLY_OBSERVER',total,invalid,
    recent:[...entries].reverse().map(e=>({...e})),
-   stageCounts:{...stageCounts},reasonCounts:{...reasonCounts},
+   decisions:structuredClone(decisions),stageCounts:{...stageCounts},reasonCounts:{...reasonCounts},
    retention:'IN_MEMORY_BOUNDED',maxRecent:limit,
    includesAccountIdentifiers:false,includesProviderCredentials:false,
    includesRawModelText:false,canTriggerTrade:false,

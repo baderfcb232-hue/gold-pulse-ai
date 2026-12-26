@@ -25,6 +25,7 @@ import {createDelayedCalendarMonitor} from './delayed-consensus.mjs';
 import {liveNewsSystemStatus} from './live-news-gate.mjs';
 import {createLiveCalendarStream} from './live-calendar-stream.mjs';
 import {createPaperAnchors} from './ai-profitability.mjs';
+import {createProviderPause} from './provider-pause.mjs';
 import {createResearchBrain} from './research-brain.mjs';
 import {demoSensorReadiness} from './mt5-demo-sensor.mjs';
 import {runSyntheticShadowSmoke} from './shadow-smoke.mjs';
@@ -46,14 +47,18 @@ const goldSpot=createPublicGoldObserver();
 const sources=createResearchSources({goldKey:process.env.NABD_TEST_GOLD_TWELVEDATA_KEY}); // Calendar polled only by economicCalendar to avoid duplicate paid-provider calls.
 const hybrid=new HybridScheduler({dailyLimit:60,perSymbolLimit:30,paced:true,opportunityPaced:true});
 let shadowSmoke={status:'NOT_RUN',syntheticDataOnly:true,brokerTradingEnabled:false};
-const researchBrain=createResearchBrain({key:process.env.OPENAI_API_KEY,model:process.env.NABD_RESEARCH_MODEL||'gpt-4.1-mini'});
+// Local research patch. Keep legacy comparison samples in their own policy.
+const routed=process.env.NABD_TEST_ROUTED_REVIEW==='true';
+const pause=createProviderPause();
+const researchBrain=createResearchBrain({pause,routed,key:process.env.OPENAI_API_KEY,model:process.env.NABD_RESEARCH_MODEL||'gpt-4.1-mini'});
 // Use a separate in-flight guard for each market; a slow gold analysis never
 // forces the concurrently observed Bitcoin broker snapshot to become stale.
-const btcResearchBrain=createResearchBrain({key:process.env.OPENAI_API_KEY,model:process.env.NABD_RESEARCH_MODEL||'gpt-4.1-mini'});
+const btcResearchBrain=createResearchBrain({pause,routed,key:process.env.OPENAI_API_KEY,model:process.env.NABD_RESEARCH_MODEL||'gpt-4.1-mini'});
+const modelReports=()=>({XAUUSD:researchBrain.report(),BTCUSD:btcResearchBrain.report()});
 const demoIngest=createDemoIngest({secret:process.env.NABD_TEST_DEMO_SENSOR_HMAC_SECRET||''});
 const fusionRuntime=createFusionRuntime({
- enabled:process.env.NABD_TEST_FUSION_AB==='true',
- brains:Object.fromEntries(['XAUUSD','BTCUSD'].map(symbol=>[symbol,createResearchBrain({key:process.env.OPENAI_API_KEY,model:process.env.NABD_RESEARCH_MODEL||'gpt-4.1-mini'})])),
+ enabled:!routed&&process.env.NABD_TEST_FUSION_AB==='true',
+ brains:Object.fromEntries(['XAUUSD','BTCUSD'].map(symbol=>[symbol,createResearchBrain({pause,routed,key:process.env.OPENAI_API_KEY,model:process.env.NABD_RESEARCH_MODEL||'gpt-4.1-mini'})])),
  quoteProvider:symbol=>demoIngest.getLatest(symbol),
  storeProvider:()=>connectedJournal?.fusionStore,
  onEvent:(symbol,event)=>console.log('[NABD FUSION AB]',symbol,event)
@@ -166,7 +171,7 @@ const paperAnchors=createPaperAnchors({
  submit:(input,done)=>enqueuePaper(input.symbol,async journal=>done(await journal.paperSave(input)))
 });
 const demoTradeIntents=createDemoTradeIntents({
- enabled:process.env.NABD_TEST_DEMO_AUTO_EXECUTION==='true',
+ routed,enabled:process.env.NABD_TEST_DEMO_AUTO_EXECUTION==='true',
  secret:process.env.NABD_TEST_DEMO_EXEC_HMAC_SECRET||'',
  quoteProvider:symbol=>demoIngest.getLatest(symbol),
  onAudit:(symbol,stage,reason)=>{
@@ -186,7 +191,7 @@ const demoHistoryIngest=createDemoHistoryIngest({
  quoteProvider:symbol=>demoIngest.getLatest(symbol),
  matchHistory:(deals,broker)=>demoTradeIntents.observeBrokerHistory(deals,broker)
 });
-const demoAutoBrain=createDemoAutoBrain({brains:{XAUUSD:researchBrain,BTCUSD:btcResearchBrain},
+const demoAutoBrain=createDemoAutoBrain({routed,brains:{XAUUSD:researchBrain,BTCUSD:btcResearchBrain},
  latestSnapshot:symbol=>demoIngest.getLatest(symbol),
  scheduler:hybrid,enabled:process.env.NABD_TEST_AUTO_RESEARCH==='true',
  journalProvider:()=>connectedJournal,
@@ -246,6 +251,7 @@ async function verify(){
   checkTime=new Date().toISOString();
   console.log('[NABD AGENTIC TEST] verification status:',state);
 }
+import {connectionStatus} from './connection-status.mjs';
 const server=http.createServer(async(req,res)=>{
   const url=new URL(req.url,'http://localhost');
   const pathname=url.pathname;
@@ -423,10 +429,10 @@ const server=http.createServer(async(req,res)=>{
     catch{durable=null;}
     const sensor=demoIngest.report();
     const quality=assessIsolatedQuality({
-      sensor,autoBrain:demoAutoBrain.report(),model:researchBrain.report(),
+      sensor,autoBrain:demoAutoBrain.report(),model:researchBrain.report(),models:modelReports(),
       journal:journalState,durable,forwardWriteFailures:forwardDbWriteFailures});
     const observations=Object.fromEntries(Object.entries(sensor.markets||{})
-      .map(([symbol,state])=>[symbol,state.receivedAt]));
+      .map(([symbol,state])=>[symbol,state.observedAt]));
     const incidents=incidentMonitor.ingest(quality,{observations});
     res.writeHead(200,headers);res.end(JSON.stringify(incidents));return;
   }
@@ -437,7 +443,7 @@ const server=http.createServer(async(req,res)=>{
     catch{durable=null;}
     const quality=assessIsolatedQuality({
       sensor:demoIngest.report(),autoBrain:demoAutoBrain.report(),
-      model:researchBrain.report(),journal:journalState,
+      model:researchBrain.report(),models:modelReports(),journal:journalState,
       durable,forwardWriteFailures:forwardDbWriteFailures});
     res.writeHead(200,headers);res.end(JSON.stringify(quality));return;
   }
@@ -546,7 +552,7 @@ const server=http.createServer(async(req,res)=>{
     }
   }
   res.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store'});
-  res.end(JSON.stringify(pathname==='/fusion-ab/status' ? await fusionRuntime.durableReport() : pathname==='/strategy-comparison/status' ? strategyComparison.report() : pathname==='/forward-evaluation/status' ? forwardEvaluation.report() : pathname==='/decision-audit/status' ? decisionAudit.report() : pathname==='/integration/status' ? buildExperimentReadiness({bls:blsIndicators.report(),fred:fredHistorical.report(),brain:researchBrain.report(),autoBrain:demoAutoBrain.report(),execution:demoTradeIntents.report(),sensor:demoIngest.report(),demo:demoSensorReadiness(),journal:journalState,smoke:shadowSmoke,fxStreetAuthorized:false,officialReleaseVerified:false}) : pathname==='/shadow-smoke/status' ? shadowSmoke : pathname==='/brain/status' ? {...researchBrain.report(),BTCUSD:btcResearchBrain.report(),autoResearch:demoAutoBrain.report()} : pathname==='/auto-brain/status' ? demoAutoBrain.report() : pathname==='/demo-trade/status' ? demoTradeIntents.report() : pathname==='/demo-history/status' ? {...demoHistoryIngest.report(),closures:closureIngest.report()} : pathname==='/demo-sensor/status' ? {...demoSensorReadiness(),status:Object.values(demoIngest.report().markets).some(x=>x.status==='SENSOR_OBSERVED')?'OBSERVING_ISOLATED_DEMO':'AWAITING_ISOLATED_DEMO_SENSOR',acceptedMethod:demoIngest.report().authentication==='HMAC_SHA256_CONFIGURED'?'HMAC_SHA256_AUTHENTICATED_HTTP':'DISABLED',autoResearch:demoAutoBrain.report(),httpIngestEnabled:demoIngest.report().authentication==='HMAC_SHA256_CONFIGURED',brokerConnected:Object.values(demoIngest.report().markets).some(x=>x.status==='SENSOR_OBSERVED'),ingestion:demoIngest.report()} : pathname==='/live-calendar/status' ? liveCalendarStream.report() : pathname==='/live-news/status' ? liveNewsSystemStatus({journalConnected:!!connectedJournal,calendarKeyConfigured:!!process.env.NABD_TEST_TRADING_ECONOMICS_STREAM_KEY&&!!process.env.NABD_TEST_TRADING_ECONOMICS_STREAM_SECRET,realtimeFeedVerified:false,officialReleaseTimestampVerified:false,preReleaseForecastCaptured:false,brokerFeedVerified:false}) : pathname==='/delayed-consensus/status' ? delayedCalendar.report() : pathname==='/journal/status' ? journalState : pathname==='/fred-historical/status' ? fredHistorical.report() : pathname==='/official-data/status' ? blsIndicators.report() : pathname==='/calendar/status' ? economicCalendar.report() : pathname==='/news/research' ? newsResearchReadiness({calendarConfigured:!!process.env.NABD_TEST_TRADING_ECONOMICS_KEY,verifiedReleaseArchive:false,goldBrokerCandles:false,btcBrokerCandles:false,openaiConnected:state==='CONNECTED'}) : pathname==='/news/status' ? officialNews.report() : pathname==='/gold/status' ? goldSpot.report() : pathname==='/research/status' ? sources.report() : pathname==='/feed/status' ? feed.report() : pathname==='/hybrid/status' ? {...hybrid.report(),durable:await (async()=>{try{return await connectedJournal?.primarySlotReport()||null}catch{return null}})(),marketAdapter:Object.values(demoIngest.report().markets).some(m=>m.status==='SENSOR_OBSERVED')?'isolated_demo_sensor':'not_connected'} : {service:'nabd-agentic-ai-test',experimental:true,reference_only:true,trading_enabled:false,model_connection:state,last_checked:checkTime}));
+  res.end(JSON.stringify(pathname==='/fusion-ab/status' ? await fusionRuntime.durableReport() : pathname==='/strategy-comparison/status' ? strategyComparison.report() : pathname==='/forward-evaluation/status' ? forwardEvaluation.report() : pathname==='/decision-audit/status' ? decisionAudit.report() : pathname==='/integration/status' ? buildExperimentReadiness({bls:blsIndicators.report(),fred:fredHistorical.report(),brain:researchBrain.report(),models:modelReports(),autoBrain:demoAutoBrain.report(),execution:demoTradeIntents.report(),sensor:demoIngest.report(),demo:demoSensorReadiness(),journal:journalState,smoke:shadowSmoke,fxStreetAuthorized:false,officialReleaseVerified:false}) : pathname==='/shadow-smoke/status' ? shadowSmoke : pathname==='/brain/status' ? {...researchBrain.report(),BTCUSD:btcResearchBrain.report(),autoResearch:demoAutoBrain.report()} : pathname==='/auto-brain/status' ? demoAutoBrain.report() : pathname==='/demo-trade/status' ? demoTradeIntents.report() : pathname==='/demo-history/status' ? {...demoHistoryIngest.report(),closures:closureIngest.report()} : pathname==='/demo-sensor/status' ? {...demoSensorReadiness(),status:Object.values(demoIngest.report().markets).some(x=>x.status==='SENSOR_OBSERVED')?'OBSERVING_ISOLATED_DEMO':'AWAITING_ISOLATED_DEMO_SENSOR',acceptedMethod:demoIngest.report().authentication==='HMAC_SHA256_CONFIGURED'?'HMAC_SHA256_AUTHENTICATED_HTTP':'DISABLED',autoResearch:demoAutoBrain.report(),httpIngestEnabled:demoIngest.report().authentication==='HMAC_SHA256_CONFIGURED',brokerConnected:Object.values(demoIngest.report().markets).some(x=>x.status==='SENSOR_OBSERVED'),ingestion:demoIngest.report()} : pathname==='/live-calendar/status' ? liveCalendarStream.report() : pathname==='/live-news/status' ? liveNewsSystemStatus({journalConnected:!!connectedJournal,calendarKeyConfigured:!!process.env.NABD_TEST_TRADING_ECONOMICS_STREAM_KEY&&!!process.env.NABD_TEST_TRADING_ECONOMICS_STREAM_SECRET,realtimeFeedVerified:false,officialReleaseTimestampVerified:false,preReleaseForecastCaptured:false,brokerFeedVerified:false}) : pathname==='/delayed-consensus/status' ? delayedCalendar.report() : pathname==='/journal/status' ? journalState : pathname==='/fred-historical/status' ? fredHistorical.report() : pathname==='/official-data/status' ? blsIndicators.report() : pathname==='/calendar/status' ? economicCalendar.report() : pathname==='/news/research' ? newsResearchReadiness({calendarConfigured:!!process.env.NABD_TEST_TRADING_ECONOMICS_KEY,verifiedReleaseArchive:false,goldBrokerCandles:false,btcBrokerCandles:false,openaiConnected:state==='CONNECTED'}) : pathname==='/news/status' ? officialNews.report() : pathname==='/gold/status' ? goldSpot.report() : pathname==='/research/status' ? sources.report() : pathname==='/feed/status' ? feed.report() : pathname==='/hybrid/status' ? {...hybrid.report(),durable:await (async()=>{try{return await connectedJournal?.primarySlotReport()||null}catch{return null}})(),marketAdapter:Object.values(demoIngest.report().markets).some(m=>m.status==='SENSOR_OBSERVED')?'isolated_demo_sensor':'not_connected'} : {service:'nabd-agentic-ai-test',experimental:true,reference_only:true,trading_enabled:false,startup_check:{state,at:checkTime},...connectionStatus(modelReports(),state,checkTime)}));
 });
 server.listen(port,'0.0.0.0',()=>{console.log('[NABD AGENTIC TEST] ready on port',port);void verify();
   console.log('[NABD PAIRED PAPER] ENABLED_RESEARCH_ONLY');

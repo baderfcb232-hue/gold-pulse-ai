@@ -7,7 +7,7 @@ const MAX_OBSERVED_QUOTE_AGE_SECONDS=6;
 const MARKETS=['XAUUSD','BTCUSD'];
 const finite=x=>typeof x==='number'&&Number.isFinite(x);
 const parseTime=x=>typeof x==='string'?Date.parse(x)/1000:null;
-export function assessIsolatedQuality({sensor={},autoBrain={},model={},journal={},
+export function assessIsolatedQuality({sensor={},autoBrain={},model={},models={},journal={},
  durable=null,forwardWriteFailures=0,now=Math.floor(Date.now()/1000)}={}){
  const marketStates={};
  const connected=sensor.authentication==='HMAC_SHA256_CONFIGURED';
@@ -16,6 +16,8 @@ export function assessIsolatedQuality({sensor={},autoBrain={},model={},journal={
  const validClock=Number.isSafeInteger(now)&&now>0;
  for(const symbol of MARKETS){
   const current=sensor.markets?.[symbol];
+  const provider=models[symbol]??model;
+  const configured=provider.configured??(provider.status==='READY_FOR_VERIFIED_DEMO_CONTEXT');
   const issues=[];
   if(!connected)issues.push('SENSOR_AUTH_NOT_CONFIGURED');
   if(!current)issues.push('NO_VERIFIED_SENSOR_OBSERVATION');
@@ -29,7 +31,8 @@ export function assessIsolatedQuality({sensor={},autoBrain={},model={},journal={
     issues.push('SENSOR_HEARTBEAT_STALE');
   }
   if(!aiEnabled)issues.push('AUTO_RESEARCH_DISABLED');
-  if(model.status!=='READY_FOR_VERIFIED_DEMO_CONTEXT')issues.push('AI_RESEARCH_NOT_CONFIGURED');
+  if(!configured)issues.push('AI_RESEARCH_NOT_CONFIGURED');
+  else if(provider.providerPause)issues.push(provider.providerPause.reason);
   if(!dbReady)issues.push('RESEARCH_POSTGRES_NOT_CONNECTED');
   if(durable===null)issues.push('DURABLE_METRICS_NOT_VERIFIED');
   if(!Number.isSafeInteger(forwardWriteFailures)||forwardWriteFailures>0)
@@ -38,8 +41,12 @@ export function assessIsolatedQuality({sensor={},autoBrain={},model={},journal={
    status:issues.length?'BLOCKED':'READY_TO_OBSERVE_ONLY',
    reasons:[...new Set(issues)],
    sensorVerified:current?.multiTimeframeVerified===true&&
-      current.status==='SENSOR_OBSERVED',
-   modelConfigured:model.status==='READY_FOR_VERIFIED_DEMO_CONTEXT',
+      current.status==='SENSOR_OBSERVED'&&connected&&
+      !issues.includes('SENSOR_HEARTBEAT_STALE')&&!issues.includes('BROKER_QUOTE_STALE'),
+   modelConfigured:configured,
+   lastProviderError:provider.lastError??null,
+   lastAttempt:provider.lastAttempt??null,
+   lastSuccess:provider.lastResult?.time??null,
    hasForwardSamples:!!durable?.markets?.[symbol]?.scored,
    tradeAllowed:false
   };

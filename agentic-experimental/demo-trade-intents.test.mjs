@@ -399,3 +399,24 @@ test('missing gold leaves BTC heartbeat independently visible without changing s
  assert.equal(report.heartbeat.executionPermission,false);assert.equal(report.heartbeat.feedMatched,false);
  assert.equal(report.executorRegistered,false);assert.ok(!JSON.stringify(report).includes('1234567'));
 });
+
+test('a recorded wait never increments risk errors or double logs BLOCKED',()=>{
+ const events=[],d=create({onAudit:(...e)=>events.push(e)});
+ const v=d.consider({...proposal,plan:{stance:'WAIT',confidence:.55}});
+ assert.equal(v.wait,true);assert.equal(v.created,false);assert.equal(events.length,0);
+ assert.equal(d.report().waits.XAUUSD,1);assert.equal(d.report().rejected,0);
+ assert.equal(d.report().lastBySymbol.XAUUSD.state,'WAIT');
+ d.consider({...proposal,plan:{stance:'BUY_WATCH',confidence:.55}});
+ assert.equal(d.report().rejected,1);assert.equal(events[0][2],'LOW_CONFIDENCE');
+ assert.equal(d.pull(pull).wire,null);
+});
+test('a broker revision at the same timestamp invalidates a pending demo intent',()=>{
+ const sensor=full();
+ Object.assign(sensor.candlesM5[0],{open:99,low:98,high:101,close:100});
+ const d=create({quoteProvider:symbol=>symbol==='XAUUSD'?sensor:null});
+ assert.equal(d.consider(proposal).created,true);
+ sensor.candlesM5[0].low=97;
+ assert.equal(d.pull(pull).wire,null);
+ assert.equal(d.report().lastBySymbol.XAUUSD.reason,'MARKET_CHANGED_BEFORE_DELIVERY');
+ assert.equal(d.report().delivered,0);
+});

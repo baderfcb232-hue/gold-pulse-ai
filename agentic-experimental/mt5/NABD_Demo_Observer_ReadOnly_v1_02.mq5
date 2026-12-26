@@ -9,6 +9,7 @@ const string URL = "https://nabd-agentic-ai-test.onrender.com/demo-sensor/observ
 const int CANDLE_WINDOW=240;
 const int H4_HOURLY_LOOKBACK=1600;
 bool goldNext=true;
+long goldAcceptedAt=0, btcAcceptedAt=0;
 datetime lastMessage=0;
 string lastState="";
 string goldState="WAIT", btcState="WAIT";
@@ -189,6 +190,30 @@ bool Snapshot(const string canonical,const string symbol,const string server,
         ",\"candlesM5\":"+m5+",\"candlesM15\":"+m15+",\"candlesH1\":"+h1+",\"candlesH4\":"+h4+"}";
    return true;
 }
+// Keep round robin priority. If the scheduled market has no fresh price,
+// use an otherwise idle timer only for an overdue, freshly rebuilt snapshot.
+// No quote reuse, no second HTTP request and no change to trade permissions.
+bool PickSnapshot(const string server,const long shift,const long login,const long now,
+                  string &canonical,string &snapshot)
+{
+   bool primaryGold=goldNext;
+   goldNext=!goldNext;
+   canonical=primaryGold?"XAUUSD":"BTCUSD";
+   string symbol=primaryGold?InpGoldSymbol:InpBitcoinSymbol;
+   string why="";
+   if(Snapshot(canonical,symbol,server,shift,login,snapshot,why)) return true;
+   MarketState(canonical,why);
+   if(why!="WAIT_FRESH_QUOTE" && why!="QUOTE_UNAVAILABLE") return false;
+   long otherAccepted=primaryGold?btcAcceptedAt:goldAcceptedAt;
+   if(otherAccepted>0 && (now<otherAccepted || now-otherAccepted<4)) return false;
+   canonical=primaryGold?"BTCUSD":"XAUUSD";
+   symbol=primaryGold?InpBitcoinSymbol:InpGoldSymbol;
+   snapshot="";
+   why="";
+   if(Snapshot(canonical,symbol,server,shift,login,snapshot,why)) return true;
+   MarketState(canonical,why);
+   return false;
+}
 int OnInit()
 {
    if(!Demo(AccountInfoString(ACCOUNT_SERVER))) { State("DEMO_ACCOUNT_REQUIRED"); return INIT_FAILED; }
@@ -216,12 +241,8 @@ void OnTimer()
    if(MathAbs((double)(delta-shift))>8.0 || MathAbs((double)shift)>50400.0)
    { State("CHECK_VPS_CLOCK_OR_BROKER_TIMEZONE"); return; }
    // One symbol per request so two full histories never exceed the existing body limit.
-   string canonical=(goldNext?"XAUUSD":"BTCUSD");
-   string symbol=(goldNext?InpGoldSymbol:InpBitcoinSymbol);
-   goldNext=!goldNext;
-   string snapshot,why="";
-   if(!Snapshot(canonical,symbol,server,shift,login,snapshot,why))
-   { MarketState(canonical,why); return; }
+   string canonical="",snapshot="";
+   if(!PickSnapshot(server,shift,login,utcNow,canonical,snapshot)) return;
    if(!Demo(AccountInfoString(ACCOUNT_SERVER)) || server!=AccountInfoString(ACCOUNT_SERVER) ||
       login!=AccountInfoInteger(ACCOUNT_LOGIN) || !TerminalInfoInteger(TERMINAL_CONNECTED))
    { State("DEMO_ACCOUNT_CHANGED"); return; }
@@ -241,7 +262,12 @@ void OnTimer()
    ResetLastError();
    int status=WebRequest("POST",URL,headers,8000,post,response,responseHeaders);
    int err=GetLastError();
-   if(status==202) MarketState(canonical,"RENDER_DEMO_ACCOUNT_BOUND_HTTP_202");
+   if(status==202)
+   {
+      if(canonical=="XAUUSD") goldAcceptedAt=utcNow;
+      else btcAcceptedAt=utcNow;
+      MarketState(canonical,"RENDER_DEMO_ACCOUNT_BOUND_HTTP_202");
+   }
    else if(status==-1) MarketState(canonical,"WEBREQUEST_FAILED MT5="+IntegerToString(err));
    else MarketState(canonical,"RENDER_DEMO_HTTP_"+IntegerToString(status));
 }

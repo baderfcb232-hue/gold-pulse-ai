@@ -1,14 +1,14 @@
 // NABD isolated DEMO order intents. Broker execution happens ONLY inside a separate
 // opt-in DEMO MT5 EA after independent broker/account/lot/stop/drawdown guards.
 // No imports from production, no LIVE order route, and no order credentials.
-import {technicalBlock} from './chart-review.mjs';
+import {technicalBlock,reviewChart} from './chart-review.mjs';
 import {createHmac,timingSafeEqual,createHash} from 'node:crypto';
 const finite=x=>typeof x==='number'&&Number.isFinite(x);
 const round=x=>Number(x.toFixed(8));
 const signature=(secret,wire)=>createHmac('sha256',secret).update(wire).digest('hex');
 const openPosition=Object.freeze({XAUUSD:1,BTCUSD:2});
 export function createDemoTradeIntents({
- enabled=false,secret='',clock=()=>Math.floor(Date.now()/1000),quoteProvider=()=>null,
+ routed=false,enabled=false,secret='',clock=()=>Math.floor(Date.now()/1000),quoteProvider=()=>null,
  onAudit=()=>{},onAckDiagnostic=()=>{},onBrokerHistoryProof=()=>{},onLifecycleAnchor=()=>{}
 }={}){
  const keyReady=typeof secret==='string'&&Buffer.byteLength(secret,'utf8')>=32;
@@ -16,6 +16,7 @@ export function createDemoTradeIntents({
  const brokerHistoryMatches=new Map();
  let registeredDemoLogin=null,registeredDemoServer=null,lastExecutorSeen=null,lastAckAt=null;
  let lastExecutorAuthenticatedAt=null,executorWaitingForSensor=0;
+ const waits={XAUUSD:0,BTCUSD:0};
  let created=0,pulled=0,rejected=0,brokerFeedMismatch=0;
  const ackRejectCounts=Object.create(null);
  let lastAckRejectReason=null;
@@ -33,10 +34,17 @@ export function createDemoTradeIntents({
   audit(symbol,'BLOCKED',reason);
   return {created:false,reason,orderCreated:false};
  }
- function consider({symbol,plan,features,closedBarTime}={}){
+ function consider({symbol,plan,features,closedBarTime,reviewBars,setup}={}){
   if(!enabled)return deny(symbol,'DEMO_EXECUTION_DISABLED');
   if(!keyReady)return deny(symbol,'SECRET_NOT_CONFIGURED');
   if(!['XAUUSD','BTCUSD'].includes(symbol))return deny(symbol,'UNVERIFIED_BROKER');
+  // The decision audit already counted this as ANALYZED. It never
+  // entered risk evaluation and must not count again as a rejection.
+  if(plan?.stance==='WAIT'&&finite(plan.confidence)&&plan.confidence>=0&&plan.confidence<=1){
+   waits[symbol]++;
+   lastBySymbol[symbol]={at:new Date(clock()*1000).toISOString(),state:'WAIT',reason:'NO_AI_WATCH'};
+   return {created:false,reason:'NO_AI_WATCH',orderCreated:false,wait:true};
+  }
   if(!plan||!['BUY_WATCH','SELL_WATCH'].includes(plan.stance))
    return deny(symbol,'NO_AI_WATCH');
   if(!finite(plan.confidence)||plan.confidence>1||plan.confidence<0.82)return deny(symbol,'LOW_CONFIDENCE');
@@ -60,8 +68,22 @@ export function createDemoTradeIntents({
    return deny(symbol,'HISTORY_NOT_VERIFIED');
   const buy=plan.stance==='BUY_WATCH',trend=buy?'UP':'DOWN';
   const atr=f.M5.atr14,spread=s.ask-s.bid,limit=symbol==='BTCUSD'?80:2.5;
-  const technicalReason=technicalBlock(f,trend,spread,limit);
-  if(technicalReason)return deny(symbol,technicalReason);
+  if(routed){
+   if(!setup||!Array.isArray(reviewBars)||reviewBars.length!==22||
+      reviewBars.at(-1)?.time!==closedBarTime||f.M5.lastClosedBarStart!==closedBarTime||
+      reviewBars.some(b=>!b||!['time','open','high','low','close'].every(k=>finite(b[k]))))
+    return deny(symbol,'HISTORY_NOT_VERIFIED');
+   const latest=s.candlesM5.at(-1);
+   if(['open','high','low','close'].some(k=>latest[k]!==reviewBars.at(-1)[k]))
+    return deny(symbol,'ANALYSIS_INPUT_CHANGED');
+   const checked=reviewChart(reviewBars,f,spread,limit,true);
+   if(checked.blocker)return deny(symbol,checked.blocker);
+   if(checked.route.choice?.side!==trend||setup.side!==trend||checked.route.choice.name!==setup.name)
+    return deny(symbol,'MODEL_SETUP_MISMATCH');
+  }else{
+   const technicalReason=technicalBlock(f,trend,spread,limit);
+   if(technicalReason)return deny(symbol,technicalReason);
+  }
   if(!Number.isSafeInteger(closedBarTime)||closedBarTime+300>n||
     n-closedBarTime>750)return deny(symbol,'HISTORY_NOT_VERIFIED');
   const id=symbol+'-'+closedBarTime;
@@ -69,7 +91,7 @@ export function createDemoTradeIntents({
   const pending=queue.get(symbol);
   if(pending && pending.expires<n){queue.delete(symbol);audit(symbol,'EXPIRED_UNPULLED_INTENT');}
   else if(pending)return deny(symbol,'INTENT_ALREADY_PENDING');
-  const entry=buy?s.ask:s.bid,dist=Math.max(1.5*atr,spread*4);
+  const entry=buy?s.ask:s.bid,dist=1.5*atr;
   const rr=symbol==='BTCUSD'?3:2;
   const stop=round(entry+(buy?-dist:dist));
   const target=round(entry+(buy?rr*dist:-rr*dist));
@@ -80,6 +102,7 @@ export function createDemoTradeIntents({
   // include these identifiers in public status or the signed intent wire.
   const intent={id,symbol,account:s.accountLogin,server:s.brokerServer,instrument:s.brokerSymbol,side:buy?'BUY':'SELL',bar:closedBarTime,
    issued:n,expires:n+20,entry:round(entry),stop,target,
+   barValues:['open','high','low','close'].map(k=>s.candlesM5.at(-1)[k]),
    riskPct:0.4,spreadLimit:limit,atr:round(atr),
    maxPositions:openPosition[symbol]};
   // Set dedupe before returning. One-per-candle and single delivery (fail closed).
@@ -104,7 +127,9 @@ export function createDemoTradeIntents({
      brokerFeedMismatch++;audit(symbol,'BLOCKED','BROKER_FEED_IDENTITY_MISMATCH');continue;
    }
    const spread=fresh.ask-fresh.bid;
-   if(fresh.candlesM5?.at(-1)?.time!==p.bar||!finite(fresh.ask)||!finite(fresh.bid)||
+   if(fresh.candlesM5?.at(-1)?.time!==p.bar||
+      p.barValues.some((v,i)=>v!==fresh.candlesM5.at(-1)[['open','high','low','close'][i]])||
+      !finite(fresh.ask)||!finite(fresh.bid)||
       spread<=0||spread>Math.min(p.spreadLimit,p.atr*.25)){
     audit(symbol,'BLOCKED','MARKET_CHANGED_BEFORE_DELIVERY');continue;
    }
@@ -347,7 +372,7 @@ export function createDemoTradeIntents({
   return {enabled:enabled&&keyReady,status:!enabled?'OFF':!keyReady?'SECRET_NOT_CONFIGURED':'DEMO_INTENTS_ARMED',
    sensorFreshness,unacknowledgedCount:unacknowledgedDeliveries.length,
    overdueAckCount:overdueAcks,recentDeliveries,deliveryNeverRetried:true,
-   mode:'ISOLATED_DEMO_ONLY',created,delivered:pulled,rejected,
+   mode:'ISOLATED_DEMO_ONLY',created,delivered:pulled,rejected,waits:{...waits},
    brokerAcks:acks.size,filledAcks:[...acks.values()].filter(x=>x.hasBrokerReference).length,
    eaUnverifiedFillClaims:[...acks.values()].filter(x=>x.status==='UNVERIFIED_EA_FILL_CLAIM').length,
    brokerIndependentlyVerifiedFills:0,

@@ -2,6 +2,7 @@
 import {readFile} from 'node:fs/promises';
 import {createOpenStore} from './gold-open-paper.mjs';
 import {createLWStore,LW_POLICY} from './lw-momentum20.mjs';
+import {routes,ROUTED_POLICY} from './strategy-routes.mjs';
 import {chartAudit} from './chart-review.mjs';
 import {DECISION_POLICY_VERSION} from './research-brain.mjs';
 import {createGoldH4Store} from './gold-h4-research.mjs';
@@ -99,7 +100,7 @@ export function createResearchJournal({query,clock,expectedDatabase=ISOLATED_DB_
    timeHorizonMinutes:Number.isSafeInteger(plan.timeHorizonMinutes)?plan.timeHorizonMinutes:null
   }:{};
   if(decisionPolicyVersion!==null){
-   if(!['V6_EVIDENCE_BALANCED','V7_SESSION_STRUCTURE','V8_LW_MOMENTUM20','V9_GOLD_OFFICIAL_ADVISORY',DECISION_POLICY_VERSION].includes(decisionPolicyVersion))throw Error('INVALID_DECISION_POLICY_VERSION');
+   if(!['V6_EVIDENCE_BALANCED','V7_SESSION_STRUCTURE','V8_LW_MOMENTUM20','V9_GOLD_OFFICIAL_ADVISORY',ROUTED_POLICY,DECISION_POLICY_VERSION].includes(decisionPolicyVersion))throw Error('INVALID_DECISION_POLICY_VERSION');
    summary.decisionPolicyVersion=decisionPolicyVersion;
   }
   if(critic){
@@ -115,6 +116,11 @@ export function createResearchJournal({query,clock,expectedDatabase=ISOLATED_DB_
     !['WAIT','BREAKOUT_RETEST','TREND_PULLBACK_RESEARCH','RANGE_REJECTION_RESEARCH'].includes(candidate))
     throw Error('INVALID_RESEARCH_EVIDENCE_METADATA');
    summary.researchEvidence={version,regime,candidate};
+   if(decisionPolicyVersion===ROUTED_POLICY){
+    const {name,side}=researchEvidence.setup??{};
+    if(!routes.includes(name)||!['UP','DOWN'].includes(side))throw Error('INVALID_SETUP');
+    summary.researchEvidence.setup={name,side};
+   }
    if(researchEvidence.chart)summary.researchEvidence.chart=chartAudit(researchEvidence.chart);
    // Preserve bounded advisory availability without copying provider payloads.
    if(researchEvidence.btcContext && symbol==='BTCUSD'){

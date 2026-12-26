@@ -1,3 +1,4 @@
+import {routeReview} from './strategy-routes.mjs';
 // Closed-candle review for the isolated Demo. No model or broker calls.
 // This subset of the intent checks may disqualify a reading, never authorize one.
 export const frames = {M5:300,M15:900,H1:3600,H4:14400};
@@ -45,12 +46,17 @@ export function priceStructure(bars, m) {
   return 'INSIDE_RANGE';
 }
 
-export function reviewChart(bars,features,spread,limit) {
+export function reviewChart(bars,features,spread,limit,routed=false) {
   const directions=Object.fromEntries(keys.map(k=>[k,features[k].emaDirection]));
   const short=directions.M5===directions.M15 ? directions.M5 : 'MIXED';
   const higher=directions.H1===directions.H4 ? directions.H1 : 'MIXED';
   const trend=short===higher && ['UP','DOWN'].includes(short) ? short : null;
   const structure=priceStructure(bars,features.M5);
+  if(routed){
+    const route=routeReview(bars,features,structure,spread,limit);
+    return {directions,short,higher,structure,route,blocker:route.blocker,
+      priority:!!route.choice&&route.choice.name!=='TREND',advisoryOnly:true};
+  }
   const gate=technicalBlock(features,trend,spread,limit);
   // The mechanical gate deliberately groups both conditions. Explain the
   // actual conflict separately when all four EMA8/21 pairs already agree.
@@ -61,6 +67,9 @@ export function reviewChart(bars,features,spread,limit) {
 
 const ar={UP:'صاعد',DOWN:'هابط',MIXED:'متباين',FLAT:'أفقي',UNVERIFIED:'غير مؤكّد'};
 const notes={
+  AWAIT_RETEST:'ظهر كسر أولي. ننتظر تأكيدًا من شمعة مغلقة قبل طلب التحليل.',
+  ROUTE_CONFLICT:'يوجد تعارض بين اتجاهات النماذج المؤكدة.',
+  NO_CONFIRMED_SETUP:'لم تكتمل شروط أي نمط دخول حتى الآن.',
   TREND_CONFLICT:'اتجاه متوسطَي ٨ و٢١ غير موحّد على الفترات الأربع.',
   EMA200_CONFLICT:'الإغلاق على الخمس دقائق لم يؤكّد الاتجاه بالنسبة لمتوسط ٢٠٠.',
   SPREAD_LIMIT:'تكلفة السبريد مرتفعة بالنسبة للحركة المتاحة.',
@@ -70,6 +79,7 @@ const notes={
 };
 export function describeChart(r) {
   const context='الاتجاه على ٥ و١٥ دقيقة '+ar[r.short]+'، وعلى الساعة و٤ ساعات '+ar[r.higher]+'. ';
+  if(r.route)return context+(notes[r.blocker]||'اكتمل فحص نمط '+r.route.choice.name+' الفني، ويحتاج إلى مراجعة المحلّل.');
   const risk = r.structure==='M5_GAP' ? 'فيه انقطاع في الشموع الأخيرة. ننتظر تسلسلًا متصلًا.'
     : r.structure.startsWith('FAILED_') ? 'رجع الإغلاق داخل النطاق بعد الكسر. ننتظر تأكيدًا جديدًا.'
     : r.blocker==='EMA200_CONFLICT' ? (r.short==='UP'?
@@ -94,12 +104,12 @@ export function chartAudit(r) {
 
 // One symbol per instance. Only the current reading, counters and previous
 // persisted decision are retained. Never feed free-form model text back in.
-export function createChartWatch() {
+export function createChartWatch(routed=false) {
   let source=null,latest=null,previous=null,count=0,missed=0,lastSeen=0,unavailable=null;
-  let firstReadCounts={};
+  let firstReadCounts={},routeCounts={},reasonCounts={};
   function track(s,now,features,limit){
     if (source!==feed(s)) {
-      source=feed(s);previous=null;latest=null;count=0;missed=0;firstReadCounts={};
+      source=feed(s);previous=null;latest=null;count=0;missed=0;firstReadCounts={};routeCounts={};reasonCounts={};
     }
     const bar=s.candlesM5.at(-1).time;
     lastSeen=s.timestamp;
@@ -112,10 +122,20 @@ export function createChartWatch() {
       }
     }
     unavailable=null;
-    const chart=reviewChart(s.candlesM5,features,s.ask-s.bid,limit);
+    const chart=reviewChart(s.candlesM5,features,s.ask-s.bid,limit,routed);
     if (!latest||bar!==latest.bar) {
       const key=chart.blocker||'TECHNICAL_CHECKS_PASSED';
       firstReadCounts[key]=(firstReadCounts[key]||0)+1;
+      if(chart.route){
+        const {shared,choice,checks}=chart.route;
+        if(choice)routeCounts[choice.name]=(routeCounts[choice.name]||0)+1;
+        // Count every relevant reason once per first reading. Unrelated
+        // missing patterns must not dominate the blocker counters.
+        const causes=new Set(shared);
+        for(const c of checks)if(!c.reasons.includes('PATTERN_ABSENT'))
+          for(const code of c.reasons)causes.add(c.name+'_'+c.side+'_'+code);
+        for(const code of causes)reasonCounts[code]=(reasonCounts[code]||0)+1;
+      }
       if(latest)missed+=(bar-latest.bar)/300-1;
       count++;
     }
@@ -147,6 +167,7 @@ export function createChartWatch() {
       (!latest||now>=latest.bar+600?'WAITING_CURRENT_M5':'OBSERVING');
     const fresh=status==='OBSERVING';
     return {status,reviewedBars:count,firstReadCounts:{...firstReadCounts},unobservedIntervals:missed,quoteAgeSeconds:age,
+      ...(routed?{eligibleBySetup:{...routeCounts},observedReasons:{...reasonCounts}}:{}),
       lastClosedAt:latest?iso(latest.bar+300):null,nextCloseDueAt:fresh?iso(latest.bar+600):null,
       current:fresh?structuredClone(latest.chart):null,
       summaryAr:fresh?describeChart(latest.chart):status==='STALE_QUOTE'?

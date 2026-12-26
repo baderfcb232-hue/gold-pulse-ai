@@ -11,17 +11,19 @@ import {buildGoldAnalystContext,goldContextAudit} from './gold-analyst-context.m
 
 import {btcIntradayContext,btcContextAudit} from './btc-intraday-context.mjs';
 
+import {ROUTED_POLICY} from './strategy-routes.mjs';
 const utc=t=>new Date(t*1000).toISOString();
 const noOrders=Object.freeze({executionAllowed:false,ordersCreated:0,tradeAllowed:false});
 const durations=Object.freeze({M5:300,M15:900,H1:3600,H4:14400});
 export function createDemoAutoBrain({
- brains={},scheduler,clock=()=>Math.floor(Date.now()/1000),
+ routed=false,brains={},scheduler,clock=()=>Math.floor(Date.now()/1000),
  enabled=false,spreadLimits={XAUUSD:2.5,BTCUSD:80},journalProvider=()=>null,latestSnapshot=null,goldAdvisory=()=>({}),onAudit=()=>{},onPlan=()=>{},onComparison=()=>{}
 }={}){
  if(!scheduler||typeof scheduler.consider!=='function')throw Error('SCHEDULER_REQUIRED');
  let scheduled=0,completed=0,blocked=0,persistenceFailures=0,persistedDecisions=0;
  const lastPersistedBySymbol={};
- const watches={XAUUSD:createChartWatch(),BTCUSD:createChartWatch()};
+ const policy=routed?ROUTED_POLICY:DECISION_POLICY_VERSION;
+ const watches={XAUUSD:createChartWatch(routed),BTCUSD:createChartWatch(routed)};
  const watchReport=()=>Object.fromEntries(Object.entries(watches).map(([symbol,w])=>[symbol,w.report(clock())]));
  const active=new Set(),tasks=new Set(),lastBySymbol={},scheduleDiagnostics={};
  const record=(symbol,stage,details={})=>{
@@ -58,6 +60,7 @@ export function createDemoAutoBrain({
     candlesH1:clean.candlesH1.slice(-24),candlesH4:clean.candlesH4.slice(-24),
     accountType:'DEMO',
     technicalEvidence,...(review.chart?{chartReview:{...chartAudit(review.chart),sinceLastDecision:review.sinceLastDecision}}:{}),
+    ...(routed?{setup:structuredClone(review.chart.route.choice)}:{}),
     fusionEvidence:buildFusionEvidence(clean),
     // Unlicensed/late economic headlines never become release-time evidence.
     news:{classification:'NONE'},...(gold?{goldOfficialContext:gold}:{}),...(btc?{btcIntradayContext:btc}:{})};
@@ -71,6 +74,8 @@ export function createDemoAutoBrain({
     scheduler.releaseUnspent?.(trigger);
     blocked++;record(symbol,'BLOCKED',{reason:'AI_MODEL_NOT_CONFIGURED'});return;
    }
+   const pause=brain.pauseStatus?.();
+   if(pause){scheduler.releaseUnspent?.(trigger);blocked++;record(symbol,'BLOCKED',pause);return;}
    if(trigger.slotStart!==null&&trigger.slotStart!==undefined){
     try{
      const journal=journalProvider();
@@ -94,7 +99,7 @@ export function createDemoAutoBrain({
      confidence:result.plan.confidence,
      timeHorizonMinutes:result.plan.timeHorizonMinutes,
      closedBarAt:utc(trigger.closedBarTime),
-     trigger:trigger.reason,schedulingEvidence:trigger.schedulingEvidence||null,decisionPolicyVersion:DECISION_POLICY_VERSION,waitReassessment:result.plan.stance==='WAIT'?(result.plan.riskNotes||'').slice(0,240):null,reasonSummary:(result.plan.thesis||'').slice(0,180),
+     trigger:trigger.reason,schedulingEvidence:trigger.schedulingEvidence||null,decisionPolicyVersion:policy,waitReassessment:result.plan.stance==='WAIT'?(result.plan.riskNotes||'').slice(0,240):null,reasonSummary:(result.plan.thesis||'').slice(0,180),
      evidenceCount:result.plan.evidence?.length||0,fusionEvidenceVersion:ctx.fusionEvidence.version,...(goldAdvisoryAudit?{goldAdvisory:goldAdvisoryAudit}:{}),...(btcAudit?{btcContext:btcAudit}:{}),critic,simulationOnly:true});
    }
    const journal=journalProvider();
@@ -102,16 +107,16 @@ export function createDemoAutoBrain({
    if(journal?.saveAnalysis){
     try{
      const saved=await journal.saveAnalysis({symbol,closedBarAt:trigger.closedBarTime,
-      trigger:trigger.reason,status:result.status,decisionPolicyVersion:DECISION_POLICY_VERSION,
+      trigger:trigger.reason,status:result.status,decisionPolicyVersion:policy,
       stance:result.plan?.stance||null,
       confidence:result.plan?.confidence??null,
       reasonCodes:result.reasons||[],analyzedAt:clock(),plan:result.plan||null,critic,
-      researchEvidence:{...(review.chart?{chart:chartAudit(review.chart)}:{}),...(btcAudit?{btcContext:btcAudit}:{}),...(goldAdvisoryAudit?{goldAdvisory:goldAdvisoryAudit}:{}),version:ctx.fusionEvidence.version,regime:ctx.fusionEvidence.adaptive?.regime,candidate:ctx.fusionEvidence.adaptive?.candidate,lwPolicy:ctx.fusionEvidence.larryWilliams?.version,lwStatus:ctx.fusionEvidence.larryWilliams?.status,lwCandidate:ctx.fusionEvidence.larryWilliams?.candidate||null}});
+      researchEvidence:{...(routed?{setup:ctx.setup}:{}),...(review.chart?{chart:chartAudit(review.chart)}:{}),...(btcAudit?{btcContext:btcAudit}:{}),...(goldAdvisoryAudit?{goldAdvisory:goldAdvisoryAudit}:{}),version:ctx.fusionEvidence.version,regime:ctx.fusionEvidence.adaptive?.regime,candidate:ctx.fusionEvidence.adaptive?.candidate,lwPolicy:ctx.fusionEvidence.larryWilliams?.version,lwStatus:ctx.fusionEvidence.larryWilliams?.status,lwCandidate:ctx.fusionEvidence.larryWilliams?.candidate||null}});
      auditable=saved?.inserted===true;
      if(auditable&&result.status==='RESEARCH_ANALYSIS_ONLY'&&result.plan){
       persistedDecisions++;
       watches[symbol].remember(clean,technicalEvidence,review.chart,result.plan.stance);
-      lastPersistedBySymbol[symbol]={closedBarAt:utc(trigger.closedBarTime),persistedAt:utc(clock()),stance:result.plan.stance,decisionPolicyVersion:DECISION_POLICY_VERSION};
+      lastPersistedBySymbol[symbol]={closedBarAt:utc(trigger.closedBarTime),persistedAt:utc(clock()),stance:result.plan.stance,decisionPolicyVersion:policy};
      }
     }catch{persistenceFailures++;record(symbol,'PERSISTENCE_FAILED',
        {reason:'ISOLATED_RESEARCH_JOURNAL_WRITE_FAILED'});}
@@ -119,18 +124,24 @@ export function createDemoAutoBrain({
    // Only a successfully persisted, unique, research-only decision can
    // reach the separate DEMO intent gate. A model never calls a broker.
    if(auditable&&result.status==='RESEARCH_ANALYSIS_ONLY'&&result.plan){
+    if(routed&&result.plan.stance!=='WAIT'&&result.plan.stance!==
+       (review.chart.route.choice.side==='UP'?'BUY_WATCH':'SELL_WATCH')){
+     blocked++;record(symbol,'BLOCKED',{reason:'MODEL_SETUP_MISMATCH'});return;
+    }
     try{
      if(latestSnapshot){
       const current=latestSnapshot(symbol);
       if(!current||current.symbol!==symbol||current.accountLogin!==clean.accountLogin||
           current.brokerServer!==clean.brokerServer||current.brokerSymbol!==clean.brokerSymbol||
           current.accountType!=='DEMO'||current.environment!==clean.environment||
-          current.executionEnabled!==false||current.candlesM5?.at(-1)?.time!==trigger.closedBarTime){
+          current.executionEnabled!==false||current.candlesM5?.at(-1)?.time!==trigger.closedBarTime||
+          ['open','high','low','close'].some(k=>current.candlesM5.at(-1)[k]!==clean.candlesM5.at(-1)[k])){
        blocked++;record(symbol,'BLOCKED',{reason:'ANALYSIS_INPUT_CHANGED',closedBarAt:utc(trigger.closedBarTime)});return;
       }
      }
      onPlan({symbol,plan:result.plan,features:ctx.technicalEvidence,
-       closedBarTime:trigger.closedBarTime});
+       closedBarTime:trigger.closedBarTime,...(routed?{
+        setup:review.chart.route.choice,reviewBars:clean.candlesM5.slice(-22)}:{})});
     }catch{blocked++;record(symbol,'BLOCKED',{reason:'DEMO_INTENT_GATE_FAILED'});}
    }
   }catch{
@@ -145,6 +156,7 @@ export function createDemoAutoBrain({
   const diag=scheduleDiagnostics[symbol]??={};
   diag.lastSnapshotAt=utc(now);
   const checked=validateIsolatedDemoSnapshot(s,now);
+  diag.snapshotIssues=(checked.errors??[]).filter(code=>/^[A-Z][A-Z0-9_]{1,63}$/.test(code)).slice(0,8);
   if(checked.status!=='VALIDATED_RESEARCH_SENSOR'||!checked.safe.multiTimeframeVerified){
    blocked++;record(symbol,'BLOCKED',{reason:'INVALID_BROKER_SNAPSHOT'});
    diag.lastSnapshotReason='INVALID_BROKER_SNAPSHOT';
@@ -161,17 +173,23 @@ export function createDemoAutoBrain({
   diag.lastDeepAt=utc(now);
   diag.lastDeepBarAt=utc(depth.candlesM5.at(-1).time);
   const review=watches[symbol].track(depth,now,multiTimeframeFeatures(depth),spreadLimits[symbol]);
-  if(review.error&&(review.error==='REGRESSED_M5'||scheduler.config?.opportunityPaced)){
+  if(review.error&&(routed||review.error==='REGRESSED_M5'||scheduler.config?.opportunityPaced)){
    diag.lastDeepReason=diag.lastSnapshotReason=review.error;
    return {scheduled:false,reason:review.error,...noOrders};
   }
   if(active.has(symbol)){diag.lastSnapshotReason='MODEL_BUSY_FOR_SYMBOL';return {scheduled:false,reason:'MODEL_BUSY_FOR_SYMBOL',...noOrders};}
   const clean=checked.safe;
   const bars=Object.fromEntries(Object.keys(durations).map(tf=>[tf,clean['candles'+tf]]));
-  // Keep the active call timing unchanged. The chart-priority alternative
-  // is evaluated offline only and has not established an after-cost edge.
+  // Leave the slot free for the first confirmed structure on a fresh close.
+  const pause=brains[symbol]?.pauseStatus?.();
+  diag.providerPause=pause??null;
+  const reason=pause?.reason||(routed?review.chart.blocker:null);
+  if(reason){
+   diag.lastDeepReason=diag.lastSnapshotReason=reason;
+   return {scheduled:false,reason,...noOrders};
+  }
   const trigger=scheduler.consider({symbol,now,quote:{bid:clean.bid,ask:clean.ask,
-   time:clean.timestamp},bars,news:[]});
+   time:clean.timestamp},bars,news:[],...(routed?{chart:review.chart}:{})});
   diag.lastDeepReason=trigger.reason;diag.lastSnapshotReason=trigger.reason;
   if(trigger.callAI){
    diag.lastSchedulingEvidence=trigger.schedulingEvidence||null;
@@ -188,7 +206,7 @@ export function createDemoAutoBrain({
  function report(){
   return {status:!enabled?'DISABLED':completed?'SHADOW_ANALYSIS_OBSERVED':
    active.size?'AWAITING_AI_RESULT':blocked?'ANALYSIS_BLOCKED':'AWAITING_VERIFIED_M5_TRIGGER',
-   enabled,mode:'AUTHENTICATED_DEMO_SHADOW_ONLY',scheduled,completed,blocked,
+   enabled,decisionPolicyVersion:policy,mode:'AUTHENTICATED_DEMO_SHADOW_ONLY',scheduled,completed,blocked,
    chartWatch:watchReport(),persistenceFailures,persistedDecisions,lastPersistedBySymbol:structuredClone(lastPersistedBySymbol),active:[...active],lastBySymbol,scheduleDiagnostics:structuredClone(scheduleDiagnostics),
    newsTradingEnabled:false,brokerOrderRoutes:false,...noOrders};
  }

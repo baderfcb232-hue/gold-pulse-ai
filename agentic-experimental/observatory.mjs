@@ -92,7 +92,7 @@ export function createObservatory({clock = () => Date.now(), calendar = () => nu
         closedBar:closedBarTime,baseline:plan,news:calendar(),goldMacro:symbol==='XAUUSD'?goldContext():null});}catch{ /* Research does not veto an existing Demo decision. */ }
     partial(symbol,closedBarTime,{thesis:plan.thesis,alternative:plan.counterThesis,evidence:plan.evidence,
       invalidation:plan.invalidation,riskNotes:plan.riskNotes,features, horizon:plan.timeHorizonMinutes,
-      risk:{at:now(),status:verdict.created?'ACCEPTED':'BLOCKED',code:verdict.reason || null}});
+      risk:{at:now(),status:verdict.wait?'WAIT':verdict.created?'ACCEPTED':'BLOCKED',code:verdict.reason || null}});
   }
   function acknowledge(rec) {
     if (!validKey(rec?.id)) return;

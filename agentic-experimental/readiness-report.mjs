@@ -1,5 +1,5 @@
 // Aggregated experimental readiness. A connected model is not a trained trading analyst.
-export function buildExperimentReadiness({bls={},fred={},brain={},autoBrain={},demo={},execution={},journal={},smoke={},
+export function buildExperimentReadiness({bls={},fred={},models={},brain={},autoBrain={},demo={},execution={},journal={},smoke={},
  fxStreetAuthorized=false,officialReleaseVerified=false,sensor={}}={}){
  const frames=['M5','M15','H1','H4'];
  const count=v=>Number.isSafeInteger(v)&&v>=0?v:0;
@@ -18,7 +18,19 @@ export function buildExperimentReadiness({bls={},fred={},brain={},autoBrain={},d
     frames.some(tf=>candleCounts[tf]===null)?'CANDLE_DEPTH_NOT_REPORTED':
     frames.some(tf=>candleCounts[tf]<200)?'INSUFFICIENT_EMA200_HISTORY':'EMA200_HISTORY_AVAILABLE';
   const persisted=autoBrain.lastPersistedBySymbol?.[symbol];
-  return [symbol,{status,candleCounts,historyStatus,quoteAgeSeconds:Number.isFinite(age)?age:null,
+  const provider=models[symbol]??brain;
+  const lastAttempt=provider.lastAttempt??null;
+  const lastAnalysis=provider.lastResult?.time??null;
+  const pause=provider.providerPause?.reason;
+  const reviewState=status!=='READY'?'WAITING_FOR_FEED':
+    !autoBrain.enabled?'RESEARCH_DISABLED':pause??(provider.status!=='READY_FOR_VERIFIED_DEMO_CONTEXT'?
+    'MODEL_NOT_CONFIGURED':provider.inFlight?'ANALYZING':
+    autoBrain.scheduleDiagnostics?.[symbol]?.lastDeepReason??'WAITING_FOR_REVIEW');
+  return [symbol,{status,candleCounts,historyStatus,reviewState,
+   lastAttempt,lastAnalysis,lastProviderError:provider.lastError??null,
+   lastRateCause:provider.lastRateCause??null,
+   lastHeartbeatMatch:execution.heartbeat?.marketMatchAtHeartbeat?.[symbol]??null,
+   quoteAgeSeconds:Number.isFinite(age)?age:null,
    latestAnalysisStage:autoBrain.lastBySymbol?.[symbol]?.stage??null,
    latestPersistedDecision:persisted?{closedBarAt:persisted.closedBarAt,persistedAt:persisted.persistedAt,stance:persisted.stance,decisionPolicyVersion:persisted.decisionPolicyVersion}:null,
    latestIntentState:execution.lastBySymbol?.[symbol]?.state??null}];
@@ -34,7 +46,7 @@ export function buildExperimentReadiness({bls={},fred={},brain={},autoBrain={},d
       (autoBrain.completed>0?'DEMO_AI_ANALYSIS_OBSERVED':autoBrain.enabled?'AWAITING_VERIFIED_M5':'CODE_READY'):'BLOCKED',
    reason:brain.status==='READY_FOR_VERIFIED_DEMO_CONTEXT'?
       (autoBrain.completed>0?null:autoBrain.enabled?'NO_SUCCESSFUL_REAL_DEMO_MODEL_PLAN_YET':'AUTO_RESEARCH_DISABLED'):
-      'AI_KEY_NOT_CONFIGURED'},
+      brain.providerPause?.reason??'AI_KEY_NOT_CONFIGURED'},
   {id:'DEMO_BROKER_SENSOR',status:bothMarketsReady?'READY':'BLOCKED',
    reason:bothMarketsReady?null:'ONE_OR_MORE_MARKETS_NOT_VERIFIED'},
   {id:'DEMO_CANDLE_HISTORY',status:bothMarketsHaveEma200History?'OBSERVED':'BLOCKED',

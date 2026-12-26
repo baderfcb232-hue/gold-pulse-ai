@@ -88,10 +88,21 @@ export function createDemoIngest({secret='',clock=safeNow}={}){
     continue;
    }
    const old=latest.get(symbol);
-   if(old&&snapshot.timestamp<old.timestamp)return deny('OUT_OF_ORDER_BROKER_QUOTE');
+   // Timeline errors are local to this feed. The envelope itself, provenance
+   // and authentication still have to pass as a whole.
+   if(old&&(snapshot.timestamp<old.timestamp||
+     (old.brokerServer===result.safe.brokerServer&&old.accountLogin===result.safe.accountLogin&&
+      old.brokerSymbol===result.safe.brokerSymbol&&result.safe.candlesM5.at(-1).time<old.candlesM5.at(-1).time))){
+    const errors=[snapshot.timestamp<old.timestamp?'OUT_OF_ORDER_BROKER_QUOTE':'REGRESSED_M5'];
+    invalid.push({symbol,errors});
+    marketInput.set(symbol,{status:'INVALID_SNAPSHOT',at:new Date(now*1000).toISOString(),reasons:errors});
+    continue;
+   }
    entries.push({symbol,safe:result.safe});count++;
   }
   if(invalid.length)noteInvalid(invalid,now);
+  if(count===0&&invalid.length&&invalid.every(i=>i.errors[0]==='OUT_OF_ORDER_BROKER_QUOTE'))
+   return deny('OUT_OF_ORDER_BROKER_QUOTE');
   if(count===0)return deny(invalid.length?'MARKET_SNAPSHOT_INVALID':'NO_VALID_MARKET_SNAPSHOTS');
   if(invalid.length)partialMarketSkips+=invalid.length;
   recent.set(digest,now+20);

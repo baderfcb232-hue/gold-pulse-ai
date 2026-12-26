@@ -1,3 +1,5 @@
+import {createProviderPause} from './provider-pause.mjs';
+import {ROUTED_POLICY} from './strategy-routes.mjs';
 // Experimental intelligence planner. Never signs orders, generates MT5 commands or
 // upgrades Binance/indicative quotes to broker evidence.
 const finite=x=>typeof x==='number'&&Number.isFinite(x);
@@ -74,6 +76,7 @@ export function validateAnalysisPlan(plan){
   timeHorizonMinutes:plan.timeHorizonMinutes,
   executionPermission:false,signal:'WAIT'};
 }
+const legacyPreference='Prefer assessing trend pullbacks for gold and trend-aligned Bollinger reentry for BTC only when present in actual closed bars.';
 const commonInstructions=[
   'You are NABD isolated DEMO research analyst.',
   'Read each candle row in the specified candleColumns order, oldest to newest. Null volumes are unavailable.',
@@ -87,7 +90,7 @@ const commonInstructions=[
   'Treat these as advisory observations, not independent votes or execution rules; null means unavailable.',
   'Rolling VWAP is a closed-bar typical-price approximation, and BROKER_TICK_ACTIVITY_PROXY is quote activity, not actual traded volume.',
   'When fusionEvidence.selective is available, treat its V2 historical hypotheses as weak, unvalidated context, not entry or exit rules.',
-  'Prefer assessing trend pullbacks for gold and trend-aligned Bollinger reentry for BTC only when present in actual closed bars.',
+  legacyPreference,
   'V4 automatic regime entry and adaptive stop/partial trailing failed to establish benefit in replay; do not recommend them as proven.',
   'When fusionEvidence.adaptive is available, assess its market regime as unvalidated research evidence, not a trade instruction.',
   'A breakout candidate is not confirmation; prefer evidence of a retest, consider rejected highs/lows, and identify volatility expansion or conflicting regimes.',
@@ -136,27 +139,40 @@ function modelInput(ctx) {
  }else delete input.btcIntradayContext;
  return JSON.stringify(input);
 }
-export function createResearchBrain({key,model='gpt-4.1-mini',fetcher=fetch,clock=()=>Math.floor(Date.now()/1000)}={}){
+const setupInstructions=' Evaluate only the confirmed setup.name and setup.side. Check its price evidence independently. TREND uses all four directions. RETEST and PULLBACK use M15 and H1 with H4 as context. A pullback can reclaim EMA8 before the M5 crossover. BAND_REENTRY is a range setup, not a trend trade. Do not require unrelated strategies, indicators or regimes to agree. Opposing material evidence must still be addressed. If the setup is invalid or unclear choose WAIT. Only use WATCH matching setup.side. Never raise confidence to pass a gate.';
+export function createResearchBrain({pause=createProviderPause(),routed=false,key,model='gpt-4.1-mini',fetcher=fetch,clock=()=>Math.floor(Date.now()/1000)}={}){
+ let lastRateCause=null,lastCompletedAt=null;
  let lastResult=null,lastError=null,lastAttempt=null,runs=0,blocked=0,busy=false;
  let lastDurationMs=null,lastInputBytes=null,timeouts=0;
  async function analyze(ctx){
   const readiness=validateResearchContext(ctx,clock());
   if(readiness.status!=='RESEARCH_CONTEXT_READY'){blocked++;return readiness;}
   if(!key)return fail(['AI_API_KEY_MISSING']);
+  const paused=pause.status(clock());
+  if(paused)return fail([paused.reason]);
   if(busy)return fail(['AI_ANALYSIS_BUSY']);
   const started=performance.now();
   busy=true;lastAttempt=new Date(clock()*1000).toISOString();
   try{
+   lastRateCause=null;
    const input=modelInput(ctx);lastInputBytes=Buffer.byteLength(input);
    const response=await fetcher('https://api.openai.com/v1/responses',{
     method:'POST',headers:{authorization:'Bearer '+key,'content-type':'application/json'},
     body:JSON.stringify({model,store:false,max_output_tokens:ctx.symbol==='BTCUSD'?1400:900,
-     instructions:commonInstructions+' '+(ctx.symbol==='BTCUSD'?btcInstructions:goldInstructions),
+     instructions:(ctx.setup?commonInstructions.replace(legacyPreference,''):commonInstructions)+' '+(ctx.symbol==='BTCUSD'?btcInstructions:goldInstructions)+(ctx.setup?setupInstructions:''),
      input,
      text:{format:{type:'json_schema',name:'isolated_nabd_research_plan',strict:true,schema}}}),
     // Allow bounded provider latency; the independent intent gate still revalidates broker quote and bar.
     signal:AbortSignal.timeout(40000)
    });
+   if(response.status===429){
+    let detail;
+    try{detail=(await response.json()).error;}catch{}
+    const classification=pause.classify(detail?.code??detail?.type);
+    lastRateCause=classification.cause;
+    pause.rejected(response,clock(),classification.quota);
+    throw Error('AI_HTTP_429');
+   }
    if(!response.ok)throw Error('AI_HTTP_'+response.status);
    const envelope=await response.json();
    if(envelope.status!=='completed'){
@@ -169,6 +185,7 @@ export function createResearchBrain({key,model='gpt-4.1-mini',fetcher=fetch,cloc
      .map(x=>x.text).join('');
    if(!text||text.length>10000)throw Error('AI_EMPTY_RESPONSE');
    const plan=validateAnalysisPlan(JSON.parse(text));
+   pause.success(clock());
    runs++;lastResult={time:lastAttempt,symbol:ctx.symbol,stance:plan.stance,
      confidence:plan.confidence,executionPermission:false};
    lastError=null;
@@ -177,9 +194,11 @@ export function createResearchBrain({key,model='gpt-4.1-mini',fetcher=fetch,cloc
    const reason=classifyResearchFailure(e);lastError=reason;blocked++;
    if(reason==='AI_REQUEST_TIMEOUT')timeouts++;
    return fail([reason]);
-  }finally{lastDurationMs=Math.round(performance.now()-started);busy=false;}
+  }finally{lastCompletedAt=new Date(clock()*1000).toISOString();lastDurationMs=Math.round(performance.now()-started);busy=false;}
  }
- return {analyze,report:()=>({status:key?'READY_FOR_VERIFIED_DEMO_CONTEXT':'NOT_CONFIGURED',
-  policyVersion:DECISION_POLICY_VERSION,chartEncoding:'COLUMNS_V1',runs,blocked,timeouts,lastDurationMs,lastInputBytes,lastAttempt,lastError,lastResult,executionPermission:false,
+ return {analyze,pauseStatus:()=>pause.status(clock()),report:()=>({
+  lastCompletedAt,lastRateCause,configured:!!key,inFlight:busy,
+  providerPause:pause.status(clock()),status:pause.status(clock())?.reason??(key?'READY_FOR_VERIFIED_DEMO_CONTEXT':'NOT_CONFIGURED'),
+  policyVersion:routed?ROUTED_POLICY:DECISION_POLICY_VERSION,chartEncoding:'COLUMNS_V1',runs,blocked,timeouts,lastDurationMs,lastInputBytes,lastAttempt,lastError,lastResult,executionPermission:false,
   signal:'WAIT',orderRoutesAvailable:false})};
 }

@@ -39,7 +39,8 @@ export function createIncidentMonitor({clock=()=>Math.floor(Date.now()/1000),max
    const tick=typeof stamp==='string'?Date.parse(stamp)/1000:NaN;
    const fresh=Number.isSafeInteger(tick)&&tick<=now&&now-tick<=10;
    const previous=recovery.get(symbol);
-   if(!fresh||previous?.tick===tick)continue;
+   // Even a recent quote can predate the failure or arrive out of order.
+   if(!fresh||tick<=Date.parse(current.lastObservedAt)/1000||(previous&&tick<=previous.tick))continue;
    const count=(previous?.count||0)+1;
    recovery.set(symbol,{tick,count});
    if(count<2)continue;

@@ -146,3 +146,24 @@ test('authenticated blocked gold is distinguishable from missing gold and workin
  assert.equal(ingest.report().marketInput.BTCUSD.status,'ACCEPTED');
  assert.equal(ingest.getLatest('XAUUSD'),null);
 });
+
+test('a late tick for either asset cannot discard a fresh sibling or replace valid history',()=>{
+ for(const delayed of ['XAUUSD','BTCUSD']){
+  const feed=createDemoIngest({secret,clock:()=>now});
+  const pair={XAUUSD:{...snapshot},BTCUSD:{...snapshot,symbol:'BTCUSD'}};
+  const send=()=>feed.receive(signed(JSON.stringify({source:'ISOLATED_MT5_DEMO_SENSOR',capturedAt:now,
+   ordersSupported:false,symbols:pair})));
+  assert.equal(send().status,'OBSERVED');
+  const other=delayed==='XAUUSD'?'BTCUSD':'XAUUSD';
+  pair[delayed].timestamp=now-2;pair[other].timestamp=now;
+  const verdict=send();
+  assert.deepEqual(verdict.symbols,[other]);assert.deepEqual(verdict.skippedSymbols,[delayed]);
+  assert.equal(feed.getLatest(delayed).timestamp,now-1);
+  assert.equal(feed.getLatest(other).timestamp,now);
+  assert.equal(send().code,'REPLAY_DETECTED');
+  pair[delayed].timestamp=now;pair[delayed].candlesM5=snapshot.candlesM5.slice(0,-1);
+  assert.deepEqual(send().skippedSymbols,[delayed]);
+  assert.equal(feed.getLatest(delayed).candlesM5.at(-1).time,now-300);
+  assert.equal(feed.report().invalidSnapshotCounts.REGRESSED_M5,1);
+ }
+});
