@@ -141,7 +141,7 @@ export function createDemoAutoBrain({
      }
      onPlan({symbol,plan:result.plan,features:ctx.technicalEvidence,
        closedBarTime:trigger.closedBarTime,...(routed?{
-        setup:review.chart.route.choice,reviewBars:clean.candlesM5.slice(-22)}:{})});
+        setup:review.chart.route.choice,reviewBars:clean.candlesM5.slice(-22)}:{})},clean);
     }catch{blocked++;record(symbol,'BLOCKED',{reason:'DEMO_INTENT_GATE_FAILED'});}
    }
   }catch{

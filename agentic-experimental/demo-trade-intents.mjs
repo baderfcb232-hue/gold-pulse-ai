@@ -3,6 +3,7 @@
 // No imports from production, no LIVE order route, and no order credentials.
 import {technicalBlock,reviewChart} from './chart-review.mjs';
 import {createHmac,timingSafeEqual,createHash} from 'node:crypto';
+import {dailySweep,goldPolicy} from './gold-daily-sweep.mjs';
 const finite=x=>typeof x==='number'&&Number.isFinite(x);
 const round=x=>Number(x.toFixed(8));
 const signature=(secret,wire)=>createHmac('sha256',secret).update(wire).digest('hex');
@@ -21,6 +22,8 @@ export function createDemoTradeIntents({
  const ackRejectCounts=Object.create(null);
  let lastAckRejectReason=null;
  const lastBySymbol={};
+ // Process-local: only a verified, armed poll selects 1.26. A heartbeat never switches modes.
+ let dailyFeed=null,heartbeatVersion='1.25';
  let heartbeatLast=null,heartbeatMatchedAt=null,heartbeatState=null,heartbeatArmed=null;
  let heartbeatAccepted=0,marketMatchAtHeartbeat={};
  const heartbeatRejects=Object.create(null);
@@ -34,7 +37,7 @@ export function createDemoTradeIntents({
   audit(symbol,'BLOCKED',reason);
   return {created:false,reason,orderCreated:false};
  }
- function consider({symbol,plan,features,closedBarTime,reviewBars,setup}={}){
+ function consider({symbol,plan,features,closedBarTime,reviewBars,setup}={},analysisSnapshot=null){
   if(!enabled)return deny(symbol,'DEMO_EXECUTION_DISABLED');
   if(!keyReady)return deny(symbol,'SECRET_NOT_CONFIGURED');
   if(!['XAUUSD','BTCUSD'].includes(symbol))return deny(symbol,'UNVERIFIED_BROKER');
@@ -91,8 +94,24 @@ export function createDemoTradeIntents({
   const pending=queue.get(symbol);
   if(pending && pending.expires<n){queue.delete(symbol);audit(symbol,'EXPIRED_UNPULLED_INTENT');}
   else if(pending)return deny(symbol,'INTENT_ALREADY_PENDING');
-  const entry=buy?s.ask:s.bid,dist=1.5*atr;
-  const rr=symbol==='BTCUSD'?3:2;
+  const entry=buy?s.ask:s.bid,daily=symbol==='XAUUSD'&&dailyFeed!==null;
+  let dist=1.5*atr;
+  if(daily){
+   if(!routed||n-dailyFeed.at>30||s.brokerSymbol!==dailyFeed.instrument||
+      s.brokerServer!==dailyFeed.server||s.accountLogin!==dailyFeed.login)
+    return deny(symbol,'SWEEP_EXECUTOR_UNAVAILABLE');
+   const a=analysisSnapshot;
+   if(!a||a.accountType!=='DEMO'||a.symbol!==symbol||a.environment!==s.environment||
+      a.brokerServer!==s.brokerServer||a.brokerSymbol!==s.brokerSymbol||
+      a.accountLogin!==s.accountLogin||a.timestamp>n||n>=closedBarTime+600||
+      a.candlesM5?.at(-1)?.time!==closedBarTime||
+      ['open','high','low','close'].some(k=>a.candlesM5.at(-1)[k]!==s.candlesM5.at(-1)[k]))
+    return deny(symbol,'SWEEP_SNAPSHOT_MISMATCH');
+   const result=dailySweep(a,f,setup,entry);
+   if(!result.allow)return deny(symbol,'SWEEP_'+result.reason);
+   dist=result.dist;
+  }
+  const rr=symbol==='BTCUSD'||daily?3:2;
   const stop=round(entry+(buy?-dist:dist));
   const target=round(entry+(buy?rr*dist:-rr*dist));
   if(stop<=0||target<=0||(!buy&&(target>=entry||stop<=entry))||
@@ -100,7 +119,7 @@ export function createDemoTradeIntents({
    return deny(symbol,'UNSAFE_LEVELS');
   // Internal only: bind the pending item to the feed that priced it. Never
   // include these identifiers in public status or the signed intent wire.
-  const intent={id,symbol,account:s.accountLogin,server:s.brokerServer,instrument:s.brokerSymbol,side:buy?'BUY':'SELL',bar:closedBarTime,
+  const intent={id,symbol,daily,account:s.accountLogin,server:s.brokerServer,instrument:s.brokerSymbol,side:buy?'BUY':'SELL',bar:closedBarTime,
    issued:n,expires:n+20,entry:round(entry),stop,target,
    barValues:['open','high','low','close'].map(k=>s.candlesM5.at(-1)[k]),
    riskPct:0.4,spreadLimit:limit,atr:round(atr),
@@ -111,11 +130,11 @@ export function createDemoTradeIntents({
   created++;audit(symbol,'QUEUED',null);
   return {created:true,id,orderCreated:false,brokerExecution:false};
  }
- function take(symbols=[],brokerServer=null,brokerSymbols=null){
+ function take(symbols=[],brokerServer=null,brokerSymbols=null,daily=false){
   if(!enabled||!keyReady)return null;
   for(const symbol of symbols){
    const p=queue.get(symbol);
-   if(!p)continue;
+   if(!p||(symbol==='XAUUSD'&&(p.daily!==daily||daily!==!!dailyFeed)))continue;
    queue.delete(symbol);
    const n=clock(),fresh=quoteProvider(symbol);
    // An executor on a different DEMO broker must never receive an order,
@@ -133,11 +152,11 @@ export function createDemoTradeIntents({
       spread<=0||spread>Math.min(p.spreadLimit,p.atr*.25)){
     audit(symbol,'BLOCKED','MARKET_CHANGED_BEFORE_DELIVERY');continue;
    }
-   if(p.expires<n||!Number.isSafeInteger(fresh.timestamp)||fresh.timestamp>n||n-fresh.timestamp>6||
+   if((p.daily&&n>=p.bar+600)||p.expires<n||!Number.isSafeInteger(fresh.timestamp)||fresh.timestamp>n||n-fresh.timestamp>6||
       Math.abs((p.side==='BUY'?fresh.ask:fresh.bid)-p.entry)>Math.max(p.atr*0.25,0.01)){
     audit(symbol,'EXPIRED_OR_PRICE_MOVED');continue;
    }
-   const fields=['V1',p.id,p.symbol,p.side,p.bar,p.issued,p.expires,
+   const fields=[p.daily?'V126':'V1',p.id,p.symbol,p.side,p.bar,p.issued,p.expires,
     p.entry,p.stop,p.target,p.riskPct,p.spreadLimit,p.maxPositions];
    const base=fields.join('|');
    delivered.set(p.id,{symbol,deliveredAt:n,expires:p.expires,
@@ -163,7 +182,7 @@ export function createDemoTradeIntents({
   const expected=signature(secret,'NABD_HEARTBEAT_V1\n'+timestamp+'\n'+body);
   if(!timingSafeEqual(Buffer.from(expected,'hex'),Buffer.from(mac,'hex')))return deny('HEARTBEAT_SIGNATURE_INVALID');
   let x;try{x=JSON.parse(body)}catch{return deny('HEARTBEAT_JSON_INVALID')}
-  if(!x||x.source!=='ISOLATED_DEMO_EXECUTOR_HEARTBEAT'||x.version!=='1.25'||x.accountType!=='DEMO'||!Number.isSafeInteger(x.accountLogin)||x.accountLogin<=0||
+  if(!x||x.source!=='ISOLATED_DEMO_EXECUTOR_HEARTBEAT'||!['1.25','1.26'].includes(x.version)||x.accountType!=='DEMO'||!Number.isSafeInteger(x.accountLogin)||x.accountLogin<=0||
     typeof x.brokerServer!=='string'||x.brokerServer.length>100||!x.brokerServer.toLowerCase().includes('demo')||x.brokerServer.toLowerCase().includes('synthetic')||
     typeof x.armed!=='boolean'||!Number.isSafeInteger(x.capturedAt)||Math.abs(x.capturedAt-Number(timestamp))>2||
     !x.brokerSymbols||typeof x.brokerSymbols!=='object'||Array.isArray(x.brokerSymbols)||
@@ -173,7 +192,7 @@ export function createDemoTradeIntents({
   if(heartbeatReplay.has(mac))return deny('HEARTBEAT_REPLAY');
   if(heartbeatReplay.size>=256)return deny('HEARTBEAT_RATE_LIMIT');
   heartbeatReplay.set(mac,now);
-  heartbeatLast=now;heartbeatAccepted++;heartbeatArmed=x.armed;heartbeatMatchedAt=null;
+  heartbeatVersion=x.version;heartbeatLast=now;heartbeatAccepted++;heartbeatArmed=x.armed;heartbeatMatchedAt=null;
   const quotes=['XAUUSD','BTCUSD'].map(k=>[k,quoteProvider(k)]);
   const fresh=quotes.filter(([k,q])=>q&&q.symbol===k&&Number.isSafeInteger(q.timestamp)&&q.timestamp<=now&&now-q.timestamp<=10);
   const changed=registeredDemoLogin!==null&&(registeredDemoLogin!==x.accountLogin||registeredDemoServer!==x.brokerServer);
@@ -245,7 +264,17 @@ export function createDemoTradeIntents({
     registeredDemoLogin=x.accountLogin;registeredDemoServer=x.brokerServer;
   }
   lastExecutorSeen=clock();
-  const wire=take(x.symbols,x.brokerServer,x.brokerSymbols);
+  const daily=x.goldPolicy===goldPolicy&&x.version==='1.26'&&x.armed===true;
+  if(x.goldPolicy!==undefined&&!daily)return {status:'REJECTED',wire:null};
+  const gold=daily&&quoteProvider('XAUUSD');
+  if(daily&&routed&&gold?.accountType==='DEMO'&&gold.environment==='EXPERIMENTAL_NABD_AGENTIC'&&
+     gold.accountLogin===x.accountLogin&&gold.brokerServer===x.brokerServer&&
+     gold.brokerSymbol===x.brokerSymbols.XAUUSD&&Number.isSafeInteger(gold.timestamp)&&
+     clock()>=gold.timestamp&&clock()-gold.timestamp<=6){
+   if(!dailyFeed)queue.delete('XAUUSD');
+   dailyFeed={at:clock(),instrument:gold.brokerSymbol,server:gold.brokerServer,login:gold.accountLogin};
+  }
+  const wire=take(x.symbols,x.brokerServer,x.brokerSymbols,daily);
   return {status:wire?'INTENT_DELIVERED':'NO_INTENT',wire,liveTrading:false};
  }
 
@@ -370,6 +399,8 @@ export function createDemoTradeIntents({
   const overdueAcks=unacknowledgedDeliveries.filter(id=>
    now-delivered.get(id).deliveredAt>=45).length;
   return {enabled:enabled&&keyReady,status:!enabled?'OFF':!keyReady?'SECRET_NOT_CONFIGURED':'DEMO_INTENTS_ARMED',
+   goldStrategy:{selected:dailyFeed?goldPolicy:routed?'V11':'LEGACY',
+    dailyExecutorFresh:!!dailyFeed&&now-dailyFeed.at<=30,available:goldPolicy,scope:'DEMO_ONLY'},
    sensorFreshness,unacknowledgedCount:unacknowledgedDeliveries.length,
    overdueAckCount:overdueAcks,recentDeliveries,deliveryNeverRetried:true,
    mode:'ISOLATED_DEMO_ONLY',created,delivered:pulled,rejected,waits:{...waits},
@@ -379,7 +410,7 @@ export function createDemoTradeIntents({
    mt5HistoryCrossCheckedFills:brokerHistoryMatches.size,
    historyProofMethod:'SEPARATE_SIGNED_READ_ONLY_DEMO_SENSOR_NOT_BROKER_SIGNED',
    uncertainBrokerResults:[...acks.values()].filter(x=>x.status==='EA_UNCERTAIN_BROKER_RESULT').length,
-   heartbeat:{version:'1.25',status:heartbeatState,marketMatchAtHeartbeat:{...marketMatchAtHeartbeat},lastAuthenticatedAt:heartbeatLast===null?null:new Date(heartbeatLast*1000).toISOString(),online:heartbeatLast!==null&&now>=heartbeatLast&&now-heartbeatLast<=40,feedMatched:heartbeatMatchedAt!==null&&now>=heartbeatMatchedAt&&now-heartbeatMatchedAt<=40,eaReportsArmed:heartbeatArmed,accepted:heartbeatAccepted,rejected:{...heartbeatRejects},executionPermission:false},
+   heartbeat:{version:heartbeatVersion,status:heartbeatState,marketMatchAtHeartbeat:{...marketMatchAtHeartbeat},lastAuthenticatedAt:heartbeatLast===null?null:new Date(heartbeatLast*1000).toISOString(),online:heartbeatLast!==null&&now>=heartbeatLast&&now-heartbeatLast<=40,feedMatched:heartbeatMatchedAt!==null&&now>=heartbeatMatchedAt&&now-heartbeatMatchedAt<=40,eaReportsArmed:heartbeatArmed,accepted:heartbeatAccepted,rejected:{...heartbeatRejects},executionPermission:false},
    queued:[...queue.keys()],lastBySymbol,executorRegistered:registeredDemoLogin!==null,
    executorOnline:lastExecutorSeen!==null&&clock()>=lastExecutorSeen&&clock()-lastExecutorSeen<=15,
    lastExecutorSeenAt:lastExecutorSeen===null?null:new Date(lastExecutorSeen*1000).toISOString(),

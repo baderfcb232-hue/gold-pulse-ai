@@ -197,7 +197,7 @@ const demoAutoBrain=createDemoAutoBrain({routed,brains:{XAUUSD:researchBrain,BTC
  journalProvider:()=>connectedJournal,
  goldAdvisory:at=>({calendar:officialMacro.report(at),macro:goldContext.report(at)}),
  onComparison:(ctx,primary)=>fusionRuntime.start(ctx,primary),
- onPlan:p=>{
+ onPlan:(p,analysisSnapshot)=>{
    const broker=demoIngest.getLatest(p.symbol);
    strategyComparison.compare({symbol:p.symbol,closedBarTime:p.closedBarTime,
     plan:p.plan,features:p.features});
@@ -210,7 +210,7 @@ const demoAutoBrain=createDemoAutoBrain({routed,brains:{XAUUSD:researchBrain,BTC
     const input={symbol:p.symbol,closedBarTime:p.closedBarTime,plan:p.plan,features:p.features,broker};
     await journal.portfolioSave(input);
    });
-   const verdict = demoTradeIntents.consider(p);
+   const verdict = demoTradeIntents.consider(p,analysisSnapshot);
    try { observatory.decision(p,verdict); } catch {}
    return verdict;
   },
